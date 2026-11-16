@@ -69,6 +69,38 @@ Global flags such as `--json` and `--wait 600` go before the subcommand.
 Use `docker compose run --rm cli demo --question "..."` for another sample question. These
 notes are original demo material, not official course notes.
 
+### GIS notes demo
+
+The additional sample, [GEOS 210 GIS lecture notes](samples/GEOS210_GIS_Lecture_Notes.pdf),
+contains 15 pages of hypothetical course material and a fictional shelter-siting
+case study. From the project directory, upload it and ask a question:
+
+```sh
+docker compose run --rm --build cli search "How can I find neighborhoods within a ten-minute drive of a hospital?" --file samples/GEOS210_GIS_Lecture_Notes.pdf --top-k 3
+```
+
+Expect **Ready** or **Already indexed**, **15 pages**, **60 passages**, and a top
+result from **Page 11**. Keep `--file` when changing the question to search only
+these notes. Repeated uploads reuse the existing index. Rebuild the CLI after
+pulling new samples so its container includes them.
+
+These questions were checked against the running API; each returned the listed
+lecture page first. Three results provide neighboring passages for context.
+
+| Question | Expected top result |
+| --- | --- |
+| How can I find neighborhoods within a ten-minute drive of a hospital? | 11 - Network service areas |
+| Why did changing my layer's projection label fail to move its coordinates? | 4 - Defining vs. projecting |
+| Why should land-cover categories use nearest-neighbor resampling? | 6 - Raster resampling |
+| Why should ZIP codes be stored as text instead of numbers? | 8 - Attribute field types |
+| How can nearby wells help estimate groundwater levels at an unsampled location? | 12 - Spatial interpolation |
+| Why was County Fairgrounds recommended as the primary emergency shelter? | 14 - Case-study recommendation |
+
+For a follow-up, ask: "What happens to the shelter recommendation when population
+receives a higher weight?" The recommendation and sensitivity discussion is on
+page 14. Start with the hospital question, then use two or three other topics for
+a short demo. Recall returns source passages and page references for you to read.
+
 ## Optional Kafka test
 
 ```sh
