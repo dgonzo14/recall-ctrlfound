@@ -1,0 +1,16 @@
+Ready: cloud-computing-demo.pdf | 4 pages | 8 passages
+Document ID: b6eed5f0a051d11ccedfa9f08541d5429ca0d6d80cd453f3a583404b17776f64
+
+Question: How can an application keep working when a machine fails?
+Original source passages, ordered by cosine similarity (not a confidence percentage).
+
+[1] cloud-computing-demo.pdf | Page 1
+Cosine similarity: 0.4750
+availability, but asynchronous replicas can lag; a recently acknowledged write may not yet exist
+on a follower. Designing for partial failure Spread replicas across independent failure domains.
+Readiness checks prevent traffic from reaching instances that cannot do useful work. Retries
+need timeouts and backoff so a temporary outage does not trigger a flood of requests. Operations
+that may be retried should be idempotent: repeating a request with the same identity should have
+the same final effect as applying it once. Redundancy complements backups; it does not replace
+recovery from accidental deletion. KEY IDEA A healthy replica on another machine can serve
+traffic while the failed instance is replaced.

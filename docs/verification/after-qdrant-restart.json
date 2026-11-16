@@ -1,0 +1,48 @@
+{
+  "passed": true,
+  "interface": "cli",
+  "mode": "search-only",
+  "document_id": "b6eed5f0a051d11ccedfa9f08541d5429ca0d6d80cd453f3a583404b17776f64",
+  "passage_count": 8,
+  "health": {
+    "api": "running",
+    "ready": true,
+    "phase": "ready",
+    "detail": "Search and PDF indexing are ready.",
+    "model": "sentence-transformers/all-MiniLM-L6-v2",
+    "ingestion": "synchronous",
+    "kafka_ingestion": false,
+    "qdrant": "ready",
+    "embeddings": "ready"
+  },
+  "queries": [
+    {
+      "question": "How can an application keep working when a machine fails?",
+      "expected_page": 1,
+      "rank": 1,
+      "score": 0.4749892,
+      "filename": "cloud-computing-demo.pdf"
+    },
+    {
+      "question": "What automatically replaces software instances after a cluster node goes offline?",
+      "expected_page": 2,
+      "rank": 1,
+      "score": 0.5207223,
+      "filename": "cloud-computing-demo.pdf"
+    },
+    {
+      "question": "How do services share a stream of work without all handling the same item?",
+      "expected_page": 3,
+      "rank": 1,
+      "score": 0.57668424,
+      "filename": "cloud-computing-demo.pdf"
+    },
+    {
+      "question": "How can my database keep its data when its container is replaced?",
+      "expected_page": 4,
+      "rank": 1,
+      "score": 0.5559623,
+      "filename": "cloud-computing-demo.pdf"
+    }
+  ]
+}
