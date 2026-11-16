@@ -1,170 +1,137 @@
-# Recall — CLI milestone
+# Recall
 
-**Search your course notes by meaning.** Give Recall a text-based PDF and a
-natural-language question; get original passages with filenames and PDF page numbers.
+**Search your course notes by meaning.** Upload a text-based PDF and ask a question
+through the CLI to retrieve original passages with filenames and page numbers.
 
-This milestone has a **command-line interface**, a FastAPI backend, local MiniLM
-embeddings, and Qdrant. PDF ingestion is synchronous. Streamlit is a future milestone.
-Kafka has a separate infrastructure smoke test and is not connected to uploads yet.
+The current milestone uses FastAPI, local MiniLM embeddings, and Qdrant. Ingestion
+is synchronous. Streamlit and Kafka-driven background processing are planned;
+[ARCHITECTURE.md](ARCHITECTURE.md) describes the current and remaining architecture.
 
-## Run the demo
+## Setup and demo
 
-Install Git and Docker with Compose v2.20+ (Docker Desktop with Linux containers on
-Windows/macOS). Start Docker Desktop first. No host Python, GPU, API key, paid API,
-or cloud account is needed for the Docker demo.
-
-Clone the repository and enter the folder containing `compose.yaml`:
+You need Git, Docker, and Compose v2.20+. Start Docker Desktop using Linux containers
+(WSL2 on Windows). No host Python, GPU, Qdrant account, or API key is required.
 
 ```sh
 git clone https://github.com/dgonzo14/recall-ctrlfound.git
 cd recall-ctrlfound
 docker compose up --build -d --wait --wait-timeout 600
-docker compose run --rm --build cli demo
+docker compose run --rm --build cli demo --top-k 1
 ```
 
-Repository access is required to clone. The first build downloads Python
-dependencies; the API's first startup downloads the public pretrained model
-(about 91 MB of weights, plus configuration). Allow several minutes and several GB
-of disk space. Downloads and indexed documents persist in Docker named volumes.
+Repository access is required to clone. The first build downloads dependencies;
+first startup downloads the pretrained model, with about 91 MB of weights. Allow
+several minutes and several GB of disk space. Subsequent runs reuse the cache.
 
-The demo indexes the included original four-page study notes and asks:
+The demo uses the included original study notes and asks how an application can
+keep working when a machine fails. Expect **Ready** or **Already indexed**, **4 pages**,
+**8 passages**, and a top result from **Page 1**. Retrieved passages are original
+PDF text; cosine similarity is a ranking score, not a confidence percentage.
 
-> How can an application keep working when a machine fails?
-
-Expect **Ready** (or **Already indexed** on later runs), **4 pages**, **8 passages**,
-and source results from `cloud-computing-demo.pdf`, with **Page 1** ranked first.
-The CLI prints actual retrieved text and cosine similarity, not a generated answer
-or confidence percentage. Results are computed with real embeddings and Qdrant.
-
-## CLI commands
+## Upload a PDF and ask a question
 
 ```sh
-# The CLI container is a short-lived HTTP client.
-docker compose run --rm cli --help
-docker compose run --rm cli health
+docker compose run --rm cli search "How does failover work?" --file samples/cloud-computing-demo.pdf
+```
 
-# Upload a PDF and search only that file in one command.
-docker compose run --rm cli search "How can an application keep working when a machine fails?" --file samples/cloud-computing-demo.pdf
+For your own notes, create a `my-notes` folder, place a PDF inside it, and mount the
+folder read-only. Quote paths containing spaces:
 
-# Index once, list the library, and search all indexed notes.
+```sh
+docker compose run --rm --volume "./my-notes:/files:ro" cli search "What are the main tradeoffs?" --file "/files/lecture notes.pdf"
+```
+
+`--file` uploads or reuses that PDF and searches only its passages. Inside the CLI
+container, `/files/...` refers to the mounted folder. PDFs in `my-notes` are ignored
+by Git. Identical bytes do not create duplicate passages, even under another filename.
+
+To index once and search the whole library later:
+
+```sh
 docker compose run --rm cli ingest samples/cloud-computing-demo.pdf
 docker compose run --rm cli documents
-docker compose run --rm cli search "How do services share a stream of work without all handling the same item?" --top-k 3
-
-# Global flags go before the command.
-docker compose run --rm cli --json search "How can my database keep its data when its container is replaced?" --file samples/cloud-computing-demo.pdf
-docker compose run --rm cli --wait 600 health
+docker compose run --rm cli search "How do services share a stream of work?" --top-k 3
 ```
 
-`search` without a file searches the whole library. `--file PDF` indexes/reuses the
-PDF and filters retrieval by its content hash, so results cannot come from another
-document. Use `--document-id SHA256` instead to search a previously indexed document.
-`--top-k` is an integer from 1 to 10 and defaults to 3.
+`--top-k` accepts 1–10 results and defaults to 3. Run
+`docker compose run --rm cli --help` for all commands.
+Global flags such as `--json` and `--wait 600` go before the subcommand.
 
-For your own notes, make a `my-notes` folder in the checkout, put a PDF inside it,
-and mount it read-only into the client container:
-
-```sh
-docker compose run --rm --volume ./my-notes:/files:ro cli search "Your question here" --file /files/lecture.pdf
-```
-
-See [teammate setup](docs/TEAM_SETUP.md) for paths with spaces, native Python CLI use,
-custom ports, troubleshooting, and stopping services. Personal notes are ignored by Git.
-
-## Demo questions
+### Sample questions
 
 | Question | Expected sample page |
 | --- | --- |
-| How can an application keep working when a machine fails? | 1 — Replication and fault tolerance |
-| What automatically replaces software instances after a cluster node goes offline? | 2 — Containers and orchestration |
-| How do services share a stream of work without all handling the same item? | 3 — Event streaming and consumer groups |
+| How can an application keep working when a machine fails? | 1 — Replication |
+| What automatically replaces software instances after a cluster node goes offline? | 2 — Orchestration |
+| How do services share a stream of work without all handling the same item? | 3 — Consumer groups |
 | How can my database keep its data when its container is replaced? | 4 — Persistent storage |
 
-Run `cli demo --question "..."` with any of these questions for sample-scoped search.
-The [one-minute presentation outline](docs/demo.md) uses the first question.
+Use `docker compose run --rm cli demo --question "..."` for another sample question. These
+notes are original demo material, not official course notes.
 
-## Architecture and project status
-
-```text
-CLI -> FastAPI -> PDF page extraction -> overlapping passages -> local MiniLM -> Qdrant
-CLI -> FastAPI -> question embedding -> Qdrant -> original text + filename + page
-
-Independent smoke test: producer -> Kafka KRaft broker -> consumer
-```
-
-The CLI imports no model or vector database client. `recall/api_client.py` owns the
-HTTP interface that a future Streamlit client can also use. See
-[ARCHITECTURE.md](ARCHITECTURE.md) for the current components, planned architecture,
-remaining milestones, and the boundaries that keep later changes manageable.
-
-Current limits: text-based English PDFs, one API worker, synchronous uploads, up to
-25 MiB / 300 pages / 2,500 passages per PDF, no OCR or generated answers. The local
-prototype has no authentication, multi-node resilience, or production backup setup.
-
-## Verify the milestone
-
-```sh
-# CLI/backend tests and lint, without downloading the embedding model.
-docker compose run --rm --build tests
-
-# Real CLI -> API -> MiniLM -> Qdrant checks, including four paraphrased questions,
-# source references, duplicate ingestion, and single-command file-scoped search.
-docker compose run --rm --build tools python scripts/integration_smoke.py --api-url http://api:8000
-
-# Prove that existing notes remain searchable without reuploading.
-docker compose restart qdrant
-docker compose run --rm tools python scripts/integration_smoke.py --api-url http://api:8000 --search-only
-```
-
-[Verification results](docs/verification.md) distinguish local checks actually run
-from the GitHub Actions workflow, which runs after the repository is pushed.
-
-The sample is original demo material, not official course notes. It is included in
-the repository. Regenerate identical bytes using the pinned tooling:
-
-```sh
-docker compose run --rm --build --volume ./samples:/app/samples tools python scripts/generate_sample_pdf.py
-```
-
-## Optional Kafka infrastructure test
+## Optional Kafka test
 
 ```sh
 docker compose --profile kafka up -d --wait kafka
 docker compose run --rm --build tools python scripts/kafka_smoke.py --bootstrap-servers kafka:19092 --timeout 60
 ```
 
-The script creates/verifies a topic, sends a unique JSON test event, consumes that
-exact event, and exits 0 with `PASS` or 1 with `FAIL`. It does not process a PDF.
-Containers use `kafka:19092`; native host clients use `localhost:9092` (or the
-configured `KAFKA_PORT`). A single-node broker has no broker redundancy.
+This separate test publishes a unique JSON event and verifies that a consumer reads
+the exact event. It prints `PASS` and exits 0 on success. It does **not** process a
+PDF; Kafka is not required for the search demo. Containers use `kafka:19092`;
+native host clients use `localhost:9092`.
 
-## Persistence and local endpoints
+## Manual checks
 
-| Volume | Persistent contents |
+There are no automatic GitHub tests. Run the retained checks when making changes:
+
+```sh
+# Unit tests and lint.
+docker compose run --rm --build tests
+
+# Real CLI retrieval, source references, duplicate reuse, and file-specific search.
+docker compose run --rm --build tools python scripts/integration_smoke.py --api-url http://api:8000
+
+# Persistence: search after a normal restart without uploading again.
+docker compose restart qdrant
+docker compose run --rm tools python scripts/integration_smoke.py --api-url http://api:8000 --search-only
+```
+
+To regenerate the sample PDF from its editable source:
+
+```sh
+docker compose run --rm --build --volume ./samples:/app/samples tools python scripts/generate_sample_pdf.py
+```
+
+Keep generated reports under `output/`, which Git ignores. Use a feature branch,
+run the relevant manual checks, and open a pull request for teammates to review.
+
+## Configuration and troubleshooting
+
+Compose works without a `.env` file. To change ports or the collection, copy
+`.env.example` to `.env` (`cp` on Linux/WSL2 or `Copy-Item` in PowerShell).
+Container-to-container addresses remain `api:8000` and `qdrant:6333`.
+
+| Issue | What to check |
 | --- | --- |
-| `recall_qdrant_data` | Vectors, passage text, source metadata |
-| `recall_uploads` | Original PDFs and per-collection document catalogs |
-| `recall_model_cache` | Pretrained model and tokenizer |
-| `recall_kafka_data` | Optional Kafka logs and KRaft metadata |
+| Docker unavailable | Start Docker Desktop and check `docker info` |
+| API or model not ready | Run `docker compose run --rm cli --wait 600 health`; inspect `docker compose logs --tail 100 api qdrant` |
+| Model download failed | Check internet access to Hugging Face, then restart the API |
+| Port already in use | Change `API_PORT`, `QDRANT_PORT`, or `KAFKA_PORT` in `.env`, then rerun Compose |
+| PDF not found | Mount its folder and pass the container path `/files/...` |
+| PDF has no extractable text | Use an unencrypted text-based PDF; OCR is not included |
+| Upload timed out or index incomplete | Run `docker compose run --rm cli documents` before retrying; reuploading the same PDF repairs incomplete indexing |
 
-Normal restarts and `docker compose down` retain volumes. Do not use `down -v` for
-routine cleanup or testing. Identical PDF bytes reuse a SHA-256 document ID and
-deterministic UUID passage IDs; repeating ingestion creates no duplicate passages.
-The original filename remains the canonical source name on renamed duplicate uploads.
+Local endpoints: [API docs](http://localhost:8000/docs),
+[readiness](http://localhost:8000/health), and
+[Qdrant dashboard](http://localhost:6333/dashboard). Ports bind to your machine only.
 
-FastAPI docs: <http://localhost:8000/docs> · Readiness:
-<http://localhost:8000/health> · Qdrant dashboard: <http://localhost:6333/dashboard>.
-Ports bind only to the local machine. There is no web application in this milestone.
+Limits: one API worker, synchronous ingestion, and at most 25 MiB, 300 pages, or
+2,500 passages per PDF. This prototype has no authentication or multi-node redundancy.
 
-## Team and GitHub handoff
+## Stop and resume
 
-- [Teammate setup and demo instructions](docs/TEAM_SETUP.md)
-- [Current and remaining architecture](ARCHITECTURE.md)
-- [GitHub upload and verification workflow](docs/GITHUB.md)
-- [Contribution workflow](CONTRIBUTING.md)
-- [One-minute CLI demo outline](docs/demo.md)
-
-Only source, the sample PDF, documentation, tests, and CI configuration belong in
-Git. `.gitignore` excludes local environments, caches, uploaded data, and `.env`;
-`.env.example` contains optional non-secret defaults. All direct application dependencies
-and container images have pinned versions. No machine-specific paths are needed.
+`docker compose down` stops the core services; use `docker compose --profile kafka down`
+if Kafka was started. Normal shutdowns preserve PDFs, indexed passages, and the model
+cache in named volumes. Do not add `-v` for routine cleanup: it deletes those volumes.
+Resume with `docker compose up -d --wait --wait-timeout 600`.
