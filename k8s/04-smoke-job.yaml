@@ -1,0 +1,26 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: recall-smoke
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 700
+  template:
+    metadata:
+      labels:
+        app: recall-smoke
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: cli
+          image: recall-cli:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: API_URL
+              value: http://recall-api:8000
+          args:
+            - --wait
+            - "600"
+            - demo
+            - --top-k
+            - "1"

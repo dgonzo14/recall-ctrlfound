@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: recall-config
+data:
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_COLLECTION: recall_course_notes_v1
+  UPLOAD_DIR: /data/uploads
+  MODEL_CACHE: /models
+  HF_HOME: /models
