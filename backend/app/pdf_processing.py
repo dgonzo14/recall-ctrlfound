@@ -26,11 +26,15 @@ class Passage:
     text: str
 
 
-def extract_pages(content: bytes, max_pages: int = 300) -> list[PageText]:
+def validate_pdf_header(content: bytes) -> None:
     if not content:
         raise PDFInputError("The uploaded file is empty.", 400)
     if not content.lstrip().startswith(b"%PDF-"):
         raise PDFInputError("This is not a valid PDF. Upload a text-based PDF file.", 400)
+
+
+def extract_pages(content: bytes, max_pages: int = 300) -> list[PageText]:
+    validate_pdf_header(content)
     try:
         reader = PdfReader(BytesIO(content))
         if reader.is_encrypted:

@@ -2,16 +2,19 @@
 
 from datetime import datetime, timezone
 from hashlib import sha256
+import logging
 import os
 from pathlib import Path
 import re
 import threading
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .config import Settings
 from .pdf_processing import chunk_pages, extract_pages, PDFInputError
-from .schemas import Document, DocumentList, IngestResponse, SearchRequest, SearchResponse
+from .schemas import Document, DocumentList, DocumentStatus, IngestResponse, SearchRequest, SearchResponse
 from .vector_store import VectorStore
+
+logger = logging.getLogger("recall.service")
 
 
 def atomic_write(path: Path, content: bytes) -> None:
@@ -44,8 +47,77 @@ class RecallService:
         catalog_id = sha256(settings.collection.encode()).hexdigest()[:20]
         self.metadata_dir = settings.upload_dir / "indexes" / catalog_id
         self.metadata_dir.mkdir(parents=True, exist_ok=True)
+        self.failure_dir = self.metadata_dir / "failures" / settings.pipeline_id
+        self.queued_dir = self.metadata_dir / "queued" / settings.pipeline_id
 
-    def ingest(self, content: bytes, filename: str) -> IngestResponse:
+    def _is_ready(self, document: Document) -> bool:
+        return (document.pipeline_id == self.settings.pipeline_id
+                and self.store.count(document.document_id) == document.passage_count)
+
+    def _failure_path(self, document_id: str, job_id: UUID | None) -> Path:
+        suffix = f"-{job_id.hex}" if job_id is not None else ""
+        return self.failure_dir / f"{document_id}{suffix}.txt"
+
+    def _read_job_receipt(self, document_id: str) -> str | None:
+        try:
+            return (self.queued_dir / f"{document_id}.txt").read_text(encoding="ascii")
+        except FileNotFoundError:
+            return None
+
+    def record_unconfirmed_job(self, document_id: str) -> None:
+        self.queued_dir.mkdir(parents=True, exist_ok=True)
+        # An empty receipt records a real upload attempt without overwriting any acknowledged job.
+        (self.queued_dir / f"{document_id}.txt").touch()
+
+    def record_queued_job(self, document_id: str, job_id: UUID) -> None:
+        previous = self._read_job_receipt(document_id)
+        self.queued_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write(self.queued_dir / f"{document_id}.txt", job_id.hex.encode("ascii"))
+        if previous != job_id.hex:
+            try:
+                self._failure_path(document_id, UUID(previous) if previous else None).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove a superseded failure for %s", document_id, exc_info=True)
+
+    def record_indexing_failure(self, document_id: str, message: str, *, job_id: UUID | None = None) -> None:
+        self.failure_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write(self._failure_path(document_id, job_id), message.encode("utf-8"))
+
+    def _clear_job_status(self, document_id: str) -> None:
+        try:
+            (self.queued_dir / f"{document_id}.txt").unlink(missing_ok=True)
+            self._failure_path(document_id, None).unlink(missing_ok=True)
+            for failure in self.failure_dir.glob(f"{document_id}-*.txt"):
+                failure.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not clear completed job status for %s", document_id, exc_info=True)
+
+    def document_status(self, document_id: str, *, include_jobs: bool = True) -> DocumentStatus | None:
+        # Read the receipt before checking readiness so cleanup cannot hide a just-completed job.
+        receipt = self._read_job_receipt(document_id) if include_jobs else None
+        manifest_path = self.metadata_dir / f"{document_id}.json"
+        if manifest_path.exists():
+            document = Document.model_validate_json(manifest_path.read_bytes())
+            if self._is_ready(document):
+                if receipt is not None:
+                    self._clear_job_status(document_id)
+                return DocumentStatus(status="ready", document=document)
+        if not include_jobs:
+            return None
+        if receipt == "":
+            return DocumentStatus(status="unconfirmed", message="PDF saved. Kafka delivery has not been confirmed.")
+        job_id = UUID(receipt) if receipt else None
+        try:
+            message = self._failure_path(document_id, job_id).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            pass
+        else:
+            return DocumentStatus(status="failed", message=message)
+        if job_id is not None:
+            return DocumentStatus(status="pending")
+        return None
+
+    def ingest(self, content: bytes, filename: str, *, pdf_already_saved: bool = False) -> IngestResponse:
         if len(content) > self.settings.max_upload_bytes:
             raise PDFInputError("The PDF exceeds the 25 MiB upload limit.", 413)
         document_id = sha256(content).hexdigest()
@@ -53,9 +125,8 @@ class RecallService:
             manifest_path = self.metadata_dir / f"{document_id}.json"
             if manifest_path.exists():
                 existing = Document.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-                if existing.pipeline_id == self.settings.pipeline_id and (
-                    self.store.count(document_id) == existing.passage_count
-                ):
+                if self._is_ready(existing):
+                    self._clear_job_status(document_id)
                     return IngestResponse(document=existing, duplicate=True, message="Already indexed. No duplicate passages were created.")
                 # Keep the canonical filename on retries or on uploads under another name.
                 filename = existing.filename
@@ -71,7 +142,8 @@ class RecallService:
             vectors = self.embedder.encode([passage.text for passage in passages])
             filename = safe_filename(filename)
             # Saving files and the manifest precedes publication. Failed batches stay hidden.
-            atomic_write(self.settings.upload_dir / f"{document_id}.pdf", content)
+            if not pdf_already_saved:
+                atomic_write(self.settings.upload_dir / f"{document_id}.pdf", content)
             self.store.upsert(document_id, filename, passages, vectors)
             if self.store.count(document_id, ready=None) != len(passages):
                 raise RuntimeError("Qdrant did not store every passage. Upload this PDF again to retry.")
@@ -84,6 +156,7 @@ class RecallService:
             self.store.publish(document_id)
             if self.store.count(document_id) != len(passages):
                 raise RuntimeError("Index publication was incomplete. Upload this PDF again to retry.")
+            self._clear_job_status(document_id)
             return IngestResponse(document=document, duplicate=False, message="Ready. All passages have been indexed.")
 
     def documents(self) -> DocumentList:
@@ -92,7 +165,7 @@ class RecallService:
             document = Document.model_validate_json(path.read_text(encoding="utf-8"))
             if document.pipeline_id != self.settings.pipeline_id:
                 continue
-            if self.store.count(document.document_id) != document.passage_count:
+            if not self._is_ready(document):
                 document.status = "needs_reupload"
             documents.append(document)
         documents.sort(key=lambda doc: doc.indexed_at, reverse=True)

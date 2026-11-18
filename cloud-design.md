@@ -131,8 +131,8 @@ Dockerfiles:
 - `qdrant/qdrant:v1.15.1`
 - `apache/kafka:3.9.1`
 
-The Kafka image remains optional because the current PDF ingestion path is
-synchronous and does not publish indexing work to Kafka.
+The base Compose configuration uses synchronous ingestion. Add
+`compose.kafka.yaml` to queue indexing jobs and run the worker.
 
 ## 2. Container topology
 
@@ -148,18 +148,18 @@ FastAPI container ---- Qdrant container
         |                     +-- qdrant_data volume
         +-- uploads volume
         +-- model_cache volume
-
-Optional tools container ---- optional Kafka container
-                                  |
-                                  +-- kafka_data volume
 ```
+
+In Kafka mode the API publishes indexing jobs to the broker. The worker
+uses the same uploads and model cache as the API and stores vectors in Qdrant.
 
 ### Long-running containers
 
 - `api` serves the HTTP API and restarts unless stopped.
 - `qdrant` stores and searches embedding vectors and restarts unless stopped.
-- `kafka` is enabled only through its Compose profile and is not required for
-  the current Recall demo.
+- `kafka` and `worker` run when the Kafka Compose file is included. The API
+  publishes jobs to Kafka, and the worker reads shared uploads and writes
+  vectors to Qdrant.
 
 ### Short-lived containers
 
@@ -192,9 +192,8 @@ must preserve this distinction between a running process and a ready service.
 
 ## 3. Kubernetes target
 
-Kubernetes will orchestrate the same images after their Docker behavior is
-verified. The first Kubernetes milestone covers the core API and Qdrant path;
-Kafka stays optional until asynchronous ingestion is implemented.
+The Kubernetes manifests orchestrate the API and Qdrant using synchronous
+indexing. Kafka indexing runs via the Compose configuration.
 
 ### Workload mapping
 
@@ -282,12 +281,11 @@ The previous lab deployment in `us-east-1` uses a running EC2 instance named
   `docker run` commands, a private Docker network, named volumes, and
   `unless-stopped` restart policies. This follows Lab 3's direct-container
   procedure without installing an unverified privileged plugin.
-- Keep Qdrant bound to the host loopback interface. Expose only the Recall API
-  on the existing application port after verifying the service locally.
+- Keep Qdrant on the private Docker network. Publish the Recall API on the
+  existing application port after verifying the service locally.
 - Keep uploads, vectors, and the model cache in named Docker volumes on the EC2
-  root volume. Kubernetes remains a verified local deployment path; this first
-  AWS deployment uses Compose to match the Lab 3 EC2 procedure without adding
-  single-node Minikube overhead.
+  root volume. The AWS deployment runs the containers directly, and Minikube
+  provides a separate local Kubernetes deployment.
 - The current instance has only 913 MiB of usable memory, no swap, and an 8 GiB
   root volume. Recall may require a small swap file for installation and could
   still be slow or unstable. Resizing this same instance to `t3.medium` and
@@ -304,8 +302,8 @@ The previous lab deployment in `us-east-1` uses a running EC2 instance named
   does not expose Qdrant, and tightening the inherited rules is a separate
   security change rather than silently altering access used by earlier labs.
 - Lab 3 deploys a single image from Docker Hub. Recall builds its API and CLI
-  images on EC2 and uses Compose because it also needs Qdrant and persistent
-  volumes.
+  images on EC2 and runs the API and Qdrant on a private Docker network with
+  persistent volumes.
 - Recall first attempts the lab's existing `t3.micro` with swap rather than
   launching another instance. A same-instance resize is the fallback if the
   health and smoke tests show memory pressure.

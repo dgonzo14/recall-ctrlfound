@@ -52,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Write machine-readable JSON to stdout; progress and errors go to stderr.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("health", help="Check API, embedding model, and Qdrant readiness.")
-    ingest = commands.add_parser("ingest", help="Index one text-based PDF synchronously.")
+    ingest = commands.add_parser("ingest", help="Index one text-based PDF and wait for it to be ready.")
     ingest.add_argument("file", type=Path, metavar="PDF")
     commands.add_parser("documents", help="List the indexed document library.")
     search = commands.add_parser("search", help="Ask a question; optionally upload and search a specific PDF.")
@@ -133,8 +133,8 @@ def main(argv: list[str] | None = None) -> int:
 
             upload = None
             if pdf is not None:
-                progress(f"Processing {pdf.name}: extracting pages, embedding locally, and indexing in Qdrant...")
-                upload = api.ingest(pdf)
+                progress(f"Processing {pdf.name}...")
+                upload = api.ingest(pdf, progress=progress)
             if args.command == "ingest":
                 if args.json:
                     print(json.dumps(upload, indent=2))

@@ -1,6 +1,18 @@
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .config import DEFAULT_COLLECTION, DOCUMENT_ID_PATTERN
+
+
+class IndexJob(BaseModel):
+    event_type: Literal["document.uploaded"] = "document.uploaded"
+    document_id: str = Field(pattern=DOCUMENT_ID_PATTERN)
+    filename: str = Field(min_length=1)
+    job_id: UUID | None = None
+    # Give earlier messages without a collection a destination.
+    collection: str = DEFAULT_COLLECTION
 
 
 class Document(BaseModel):
@@ -20,6 +32,12 @@ class IngestResponse(BaseModel):
     message: str
 
 
+class DocumentStatus(BaseModel):
+    status: Literal["unconfirmed", "pending", "ready", "failed"]
+    document: Document | None = None
+    message: str | None = None
+
+
 class DocumentList(BaseModel):
     documents: list[Document]
     passage_count: int
@@ -30,7 +48,7 @@ class SearchRequest(BaseModel):
 
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=3, ge=1, le=10, strict=True)
-    document_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    document_id: str | None = Field(default=None, pattern=DOCUMENT_ID_PATTERN)
 
     @field_validator("question")
     @classmethod
