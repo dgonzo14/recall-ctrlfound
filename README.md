@@ -101,6 +101,84 @@ receives a higher weight?" The recommendation and sensitivity discussion is on
 page 14. Start with the hospital question, then use two or three other topics for
 a short demo. Recall returns source passages and page references for you to read.
 
+## Kubernetes with Minikube
+
+This milestone follows the Lab 4 workflow locally: build the images, load them
+into Minikube, apply YAML resources, inspect the pods, and delete a pod to show
+self-healing. It does not create a public endpoint, contact AWS, or require AWS
+credentials. The API remains at one replica because synchronous ingestion and
+the current persistent volumes are not designed for multiple API writers.
+
+Build the two images used by the cluster:
+
+```sh
+docker build -f Dockerfile.api -t recall-api:local .
+docker build -f Dockerfile.cli -t recall-cli:local .
+```
+
+Start a local cluster with enough memory for Qdrant and the embedding model,
+then copy the local images into it:
+
+```sh
+minikube start --driver=docker --cpus=2 --memory=4096
+minikube image load recall-api:local
+minikube image load recall-cli:local
+```
+
+The files under `k8s/` are the ConfigMap, persistent storage, Qdrant
+StatefulSet and Service, Recall Deployment and Service, and a one-time CLI Job.
+Apply them together, then wait for the same readiness checks used by Compose:
+
+```sh
+kubectl delete job recall-smoke --ignore-not-found
+kubectl apply -k k8s
+kubectl wait --for=condition=ready pod -l app=qdrant --timeout=180s
+kubectl wait --for=condition=available deployment/recall-api --timeout=600s
+kubectl wait --for=condition=complete job/recall-smoke --timeout=700s
+kubectl get pods
+kubectl logs job/recall-smoke
+```
+
+The Job should report **Ready** or **Already indexed**, **4 pages**, **8
+passages**, and a Page 1 result. To inspect the internal API from the host, keep
+this command running and open <http://localhost:18000/docs> in a browser. Port
+`18000` avoids colliding with a Compose API that is still using host port
+`8000`:
+
+```sh
+kubectl port-forward service/recall-api 18000:8000
+```
+
+Demonstrate self-healing and persistent data by deleting the API pod, waiting
+for its replacement, and running the demo Job again:
+
+```sh
+kubectl delete pod -l app=recall-api
+kubectl wait --for=condition=ready pod -l app=recall-api --timeout=600s
+kubectl get pods
+kubectl delete job recall-smoke
+kubectl apply -f k8s/04-smoke-job.yaml
+kubectl wait --for=condition=complete job/recall-smoke --timeout=700s
+kubectl logs job/recall-smoke
+```
+
+The second Job should say **Already indexed**, proving that the upload catalog
+and Qdrant vectors survived pod replacement. Stop the workloads without
+deleting the three data claims:
+
+```sh
+kubectl delete job recall-smoke --ignore-not-found
+kubectl delete deployment recall-api
+kubectl delete statefulset qdrant
+kubectl delete service recall-api qdrant
+kubectl delete configmap recall-config
+kubectl get pvc
+```
+
+Do not use `kubectl delete -k k8s` for routine cleanup: it also deletes the
+PersistentVolumeClaims and their stored demo data. Use `minikube stop` when you
+want to pause the entire local cluster while retaining it.
+
 ## Optional Kafka test
 
 ```sh
