@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import logging
 from uuid import uuid4
 
+from confluent_kafka import Producer
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
@@ -19,6 +20,9 @@ logger = logging.getLogger("recall")
 
 def create_app(settings: Settings | None = None, *, service: RecallService | None = None) -> FastAPI:
     settings = settings or Settings()
+    producer = None
+    if settings.kafka_bootstrap_servers:
+        producer = Producer({"bootstrap.servers": settings.kafka_bootstrap_servers})
     state = {"service": service, "phase": "ready" if service else "starting", "detail": "Starting Recall."}
 
     async def initialize() -> None:
@@ -63,6 +67,9 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
             await task
         if state["service"] is not None:
             state["service"].store.client.close()
+        if producer is not None:
+            # Give pending Kafka messages time to reach the broker before the API exits.
+            await asyncio.to_thread(producer.flush, 5)
 
     app = FastAPI(title="Recall", description="Search your course notes by meaning.", version="0.1.0", lifespan=lifespan)
 
