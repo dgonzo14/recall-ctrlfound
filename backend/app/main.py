@@ -1,28 +1,37 @@
 """FastAPI starts immediately; /health reports whether search is actually usable."""
 
 import asyncio
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
+from hashlib import sha256
+import json
 import logging
+from time import monotonic
 from uuid import uuid4
 
-from confluent_kafka import Producer
+from confluent_kafka import KafkaException, Producer
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 from .config import Settings
-from .pdf_processing import PDFInputError
+from .pdf_processing import PDFInputError, validate_pdf_header
 from .schemas import DocumentList, IngestResponse, SearchRequest, SearchResponse
-from .service import atomic_write, RecallService
+from .service import atomic_write, RecallService, safe_filename
 from .vector_store import VectorStore
 
 logger = logging.getLogger("recall")
+INDEX_TOPIC = "recall-index-jobs"
 
 
 def create_app(settings: Settings | None = None, *, service: RecallService | None = None) -> FastAPI:
     settings = settings or Settings()
     producer = None
     if settings.kafka_bootstrap_servers:
-        producer = Producer({"bootstrap.servers": settings.kafka_bootstrap_servers})
+        producer = Producer({
+            "bootstrap.servers": settings.kafka_bootstrap_servers,
+            "acks": "all",
+            "message.timeout.ms": 5000,
+        })
     state = {"service": service, "phase": "ready" if service else "starting", "detail": "Starting Recall."}
 
     async def initialize() -> None:
@@ -90,23 +99,54 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
     @app.get("/health")
     def health():
         result = {"api": "running", "ready": False, "phase": state["phase"], "detail": state["detail"],
-                  "model": settings.model_name, "ingestion": "synchronous", "kafka_ingestion": False}
+                  "model": settings.model_name, "ingestion": "kafka" if producer is not None else "synchronous",
+                  "kafka_ingestion": producer is not None}
         if state["service"] is not None:
             try:
                 state["service"].store.ping()
-                result.update(ready=True, phase="ready", detail="Search and PDF indexing are ready.", qdrant="ready", embeddings="ready")
+                detail = "Search is ready." if producer is not None else "Search and PDF indexing are ready."
+                result.update(ready=True, phase="ready", detail=detail, qdrant="ready", embeddings="ready")
             except Exception:
                 result.update(phase="degraded", detail="The API is running, but Qdrant is unavailable.", qdrant="unavailable", embeddings="ready")
         return JSONResponse(status_code=200 if result["ready"] else 503, content=result)
 
-    @app.post("/documents", response_model=IngestResponse)
+    @app.post("/documents", response_model=IngestResponse, responses={202: {"description": "Indexing job queued"}})
     def upload_document(file: UploadFile = File(...), recall: RecallService = Depends(require_service)):
         try:
             if not (file.filename or "").lower().endswith(".pdf"):
                 raise PDFInputError("Choose a PDF file with a .pdf extension.", 400)
             # Bound memory even if the caller omits Content-Length or lies about it.
             content = file.file.read(settings.max_upload_bytes + 1)
-            return recall.ingest(content, file.filename)
+            if producer is None:
+                return recall.ingest(content, file.filename)
+
+            if len(content) > settings.max_upload_bytes:
+                raise PDFInputError("The PDF exceeds the 25 MiB upload limit.", 413)
+            validate_pdf_header(content)
+            document_id = sha256(content).hexdigest()
+            filename = safe_filename(file.filename)
+            atomic_write(settings.upload_dir / f"{document_id}.pdf", content)
+
+            event = {"event_type": "document.uploaded", "document_id": document_id, "filename": filename}
+            delivery = Future()
+            try:
+                producer.produce(INDEX_TOPIC, key=document_id, value=json.dumps(event),
+                                 on_delivery=lambda error, _: delivery.set_result(error))
+                # produce() buffers locally. Poll for the acknowledgment for this upload.
+                deadline = monotonic() + 6
+                while not delivery.done():
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Kafka delivery was not confirmed.")
+                    producer.poll(min(0.1, remaining))
+                error = delivery.result()
+                if error is not None:
+                    raise KafkaException(error)
+            except (KafkaException, BufferError, TimeoutError) as exc:
+                logger.warning("Kafka delivery failed for %s: %s", document_id, exc)
+                raise HTTPException(503, "The PDF was saved, but Kafka delivery could not be confirmed. Retry the upload.") from exc
+
+            return JSONResponse(status_code=202, content={"document_id": document_id, "filename": filename, "status": "queued"})
         finally:
             file.file.close()
 
