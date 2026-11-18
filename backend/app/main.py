@@ -2,20 +2,20 @@
 
 import asyncio
 from concurrent.futures import Future
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from hashlib import sha256
-import json
 import logging
 from time import monotonic
+from typing import Annotated
 from uuid import uuid4
 
 from confluent_kafka import KafkaException, Producer
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Path, UploadFile
 from fastapi.responses import JSONResponse
 
-from .config import INDEX_TOPIC, Settings
+from .config import DOCUMENT_ID_PATTERN, INDEX_TOPIC, Settings
 from .pdf_processing import PDFInputError, validate_pdf_header
-from .schemas import DocumentList, IngestResponse, SearchRequest, SearchResponse
+from .schemas import DocumentList, DocumentStatus, IndexJob, IngestResponse, SearchRequest, SearchResponse
 from .service import atomic_write, RecallService, safe_filename
 from .vector_store import VectorStore
 
@@ -31,7 +31,8 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
             "acks": "all",
             "message.timeout.ms": 5000,
         })
-    state = {"service": service, "phase": "ready" if service else "starting", "detail": "Starting Recall."}
+    state = {"service": service, "phase": "ready" if service else "starting", "detail": "Starting Recall.",
+             "kafka": "checking"}
 
     async def initialize() -> None:
         store = None
@@ -66,18 +67,34 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
             if store is not None:
                 store.client.close()
 
+    async def monitor_kafka(client: Producer) -> None:
+        while True:
+            try:
+                metadata = await asyncio.to_thread(client.list_topics, timeout=1)
+                state["kafka"] = "ready" if metadata.brokers else "unavailable"
+            except KafkaException:
+                state["kafka"] = "unavailable"
+            await asyncio.sleep(5)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         task = None if service is not None else asyncio.create_task(initialize())
-        yield
-        if task is not None:
-            # Finish any in-flight initialization before closing its client.
-            await task
-        if state["service"] is not None:
-            state["service"].store.client.close()
-        if producer is not None:
-            # Give pending Kafka messages time to reach the broker before the API exits.
-            await asyncio.to_thread(producer.flush, 5)
+        kafka_probe = asyncio.create_task(monitor_kafka(producer)) if producer is not None else None
+        try:
+            yield
+        finally:
+            if kafka_probe is not None:
+                kafka_probe.cancel()
+                with suppress(asyncio.CancelledError):
+                    await kafka_probe
+            if task is not None:
+                # Finish any in-flight initialization before closing its client.
+                await task
+            if state["service"] is not None:
+                state["service"].store.client.close()
+            if producer is not None:
+                # Give pending Kafka messages time to reach the broker before the API exits.
+                await asyncio.to_thread(producer.flush, 5)
 
     app = FastAPI(title="Recall", description="Search your course notes by meaning.", version="0.1.0", lifespan=lifespan)
 
@@ -107,6 +124,11 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
                 result.update(ready=True, phase="ready", detail=detail, qdrant="ready", embeddings="ready")
             except Exception:
                 result.update(phase="degraded", detail="The API is running, but Qdrant is unavailable.", qdrant="unavailable", embeddings="ready")
+        if producer is not None:
+            result["kafka"] = state["kafka"]
+            if result["ready"] and result["kafka"] == "unavailable":
+                result["detail"] = "Search is ready. Kafka is unavailable for uploads."
+        result["ingestion_ready"] = result["ready"] and (producer is None or result["kafka"] == "ready")
         return JSONResponse(status_code=200 if result["ready"] else 503, content=result)
 
     @app.post("/documents", response_model=IngestResponse, responses={202: {"description": "Indexing job queued"}})
@@ -123,13 +145,17 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
                 raise PDFInputError("The PDF exceeds the 25 MiB upload limit.", 413)
             validate_pdf_header(content)
             document_id = sha256(content).hexdigest()
+            existing = recall.document_status(document_id)
+            if existing is not None and existing.document is not None:
+                return IngestResponse(document=existing.document, duplicate=True, message="Already indexed.")
             filename = safe_filename(file.filename)
             atomic_write(settings.upload_dir / f"{document_id}.pdf", content)
 
-            event = {"event_type": "document.uploaded", "document_id": document_id, "filename": filename}
+            job_id = uuid4()
+            job = IndexJob(document_id=document_id, filename=filename, job_id=job_id, collection=settings.collection)
             delivery = Future()
             try:
-                producer.produce(INDEX_TOPIC, key=document_id, value=json.dumps(event),
+                producer.produce(INDEX_TOPIC, key=document_id, value=job.model_dump_json(),
                                  on_delivery=lambda error, _: delivery.set_result(error))
                 # produce() buffers locally. Poll for the acknowledgment for this upload.
                 deadline = monotonic() + 6
@@ -143,8 +169,11 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
                     raise KafkaException(error)
             except (KafkaException, BufferError, TimeoutError) as exc:
                 logger.warning("Kafka delivery failed for %s: %s", document_id, exc)
+                recall.record_unconfirmed_job(document_id)
                 raise HTTPException(503, "The PDF was saved, but Kafka delivery could not be confirmed. Retry the upload.") from exc
 
+            # Promote this attempt only after Kafka acknowledges it. Older failures belong to older attempts.
+            recall.record_queued_job(document_id, job_id)
             return JSONResponse(status_code=202, content={"document_id": document_id, "filename": filename, "status": "queued"})
         finally:
             file.file.close()
@@ -152,6 +181,14 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
     @app.get("/documents", response_model=DocumentList)
     def list_documents(recall: RecallService = Depends(require_service)):
         return recall.documents()
+
+    @app.get("/documents/{document_id}", response_model=DocumentStatus)
+    def get_document_status(document_id: Annotated[str, Path(pattern=DOCUMENT_ID_PATTERN)],
+                            recall: RecallService = Depends(require_service)):
+        status = recall.document_status(document_id, include_jobs=producer is not None)
+        if status is None:
+            raise HTTPException(404, "No indexing record matches this document ID in the current collection.")
+        return status
 
     @app.post("/search", response_model=SearchResponse)
     def search(request: SearchRequest, recall: RecallService = Depends(require_service)):

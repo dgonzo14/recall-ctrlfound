@@ -1,4 +1,4 @@
-"""The API is the only service that loads the embedding model."""
+"""Local embedding model shared by the API and indexing worker."""
 
 import threading
 

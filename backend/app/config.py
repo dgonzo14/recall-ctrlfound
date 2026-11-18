@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 
 INDEX_TOPIC = "recall-index-jobs"
+DEFAULT_COLLECTION = "recall_course_notes_v1"
+DOCUMENT_ID_PATTERN = r"^[0-9a-f]{64}$"
 
 
 @dataclass(frozen=True)
@@ -14,7 +16,7 @@ class Settings:
     kafka_bootstrap_servers: str = field(
         default_factory=lambda: os.getenv("KAFKA_BOOTSTRAP_SERVERS", "")
     )
-    collection: str = field(default_factory=lambda: os.getenv("QDRANT_COLLECTION", "recall_course_notes_v1"))
+    collection: str = field(default_factory=lambda: os.getenv("QDRANT_COLLECTION", DEFAULT_COLLECTION))
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv("UPLOAD_DIR", "data/uploads")))
     model_cache: Path = field(default_factory=lambda: Path(os.getenv("MODEL_CACHE", "data/models")))
     model_name: str = "sentence-transformers/all-MiniLM-L6-v2"

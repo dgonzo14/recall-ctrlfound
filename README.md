@@ -3,9 +3,9 @@
 **Search your course notes by meaning.** Upload a text-based PDF and ask a question
 through the CLI to retrieve original passages with filenames and page numbers.
 
-The current milestone uses FastAPI, local MiniLM embeddings, and Qdrant. Ingestion
-is synchronous. Streamlit and Kafka-driven background processing are planned;
-[ARCHITECTURE.md](ARCHITECTURE.md) describes the current and remaining architecture.
+Recall uses FastAPI, local MiniLM embeddings, and Qdrant. The default setup indexes
+uploads in the API. Enable the Kafka demo to index them in a separate worker.
+[ARCHITECTURE.md](ARCHITECTURE.md) shows both flows.
 
 ## Setup and demo
 
@@ -101,17 +101,47 @@ receives a higher weight?" The recommendation and sensitivity discussion is on
 page 14. Start with the hospital question, then use two or three other topics for
 a short demo. Recall returns source passages and page references for you to read.
 
-## Optional Kafka test
+## Kafka upload and search demo
+
+The Kafka Compose file configures the API and worker with the same internal
+broker address. Use a fresh collection name if you already indexed the sample.
 
 ```sh
-docker compose --profile kafka up -d --wait kafka
-docker compose run --rm --build tools python scripts/kafka_smoke.py --bootstrap-servers kafka:19092 --timeout 60
+QDRANT_COLLECTION=recall_kafka_demo \
+  docker compose -f compose.yaml -f compose.kafka.yaml up --build -d --wait --wait-timeout 600
+docker compose -f compose.yaml -f compose.kafka.yaml run --rm --build cli demo --top-k 1
+docker compose -f compose.yaml -f compose.kafka.yaml logs --tail 20 worker
 ```
 
-This separate test publishes a unique JSON event and verifies that a consumer reads
-the exact event. It prints `PASS` and exits 0 on success. It does **not** process a
-PDF; Kafka is not required for the search demo. Containers use `kafka:19092`;
-native host clients use `localhost:9092`.
+For a fresh PDF, the CLI prints **Queued** and waits for the worker. When indexing
+finishes, it prints **Ready** and a passage with its source page. The worker logs
+the indexed document ID. A repeat upload prints **Already indexed**.
+
+To show a job surviving worker downtime, stop the worker and run an upload of a
+different PDF in one terminal. Start the worker in a second terminal and watch the
+upload finish.
+
+```sh
+# Terminal 1
+docker compose -f compose.yaml -f compose.kafka.yaml stop worker
+docker compose -f compose.yaml -f compose.kafka.yaml run --rm cli ingest samples/GEOS210_GIS_Lecture_Notes.pdf
+
+# Terminal 2, after the first terminal prints Queued
+docker compose -f compose.yaml -f compose.kafka.yaml start worker
+docker compose -f compose.yaml -f compose.kafka.yaml logs --tail 20 worker
+```
+
+### Broker smoke test
+
+```sh
+docker compose -f compose.yaml -f compose.kafka.yaml up -d --wait kafka
+docker compose -f compose.yaml -f compose.kafka.yaml run --rm --build tools \
+  python scripts/kafka_smoke.py --bootstrap-servers kafka:19092 --timeout 60
+```
+
+This test publishes a unique fixture to a separate topic and verifies that a
+consumer reads it back. Containers use `kafka:19092`; native host clients use
+`localhost:9092`.
 
 ## Manual checks
 
@@ -153,17 +183,23 @@ Container-to-container addresses remain `api:8000` and `qdrant:6333`.
 | PDF not found | Mount its folder and pass the container path `/files/...` |
 | PDF has no extractable text | Use an unencrypted text-based PDF; OCR is not included |
 | Upload timed out or index incomplete | Run `docker compose run --rm cli documents` before retrying; reuploading the same PDF repairs incomplete indexing |
+| Kafka upload stays pending | Check the worker and broker logs with `docker compose -f compose.yaml -f compose.kafka.yaml logs --tail 100 worker kafka`. If Qdrant is restarting, the worker can resume from the existing Kafka job. |
 
 Local endpoints: [API docs](http://localhost:8000/docs),
 [readiness](http://localhost:8000/health), and
 [Qdrant dashboard](http://localhost:6333/dashboard). Ports bind to your machine only.
 
-Limits: one API worker, synchronous ingestion, and at most 25 MiB, 300 pages, or
-2,500 passages per PDF. This prototype has no authentication or multi-node redundancy.
+Limits: one API process, one Kafka indexing worker in Kafka mode, and at most 25 MiB,
+300 pages, or 2,500 passages per PDF. The demo runs a single local Kafka broker.
 
 ## Stop and resume
 
-`docker compose down` stops the core services; use `docker compose --profile kafka down`
-if Kafka was started. Normal shutdowns preserve PDFs, indexed passages, and the model
-cache in named volumes. Do not add `-v` for routine cleanup: it deletes those volumes.
-Resume with `docker compose up -d --wait --wait-timeout 600`.
+Use `docker compose down` for the default setup. For the Kafka demo, use the
+same files you started with:
+
+```sh
+docker compose -f compose.yaml -f compose.kafka.yaml down
+```
+
+Normal shutdowns preserve PDFs, indexed passages, the Kafka log, and the model
+cache in named volumes. Use the original startup command to resume.

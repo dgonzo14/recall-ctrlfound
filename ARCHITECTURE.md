@@ -4,7 +4,8 @@
 
 **Implemented:** a user gives the CLI a PDF and a question, then receives relevant
 original passages with filename, one-based PDF page number, and cosine similarity.
-Ingestion is synchronous and the model runs locally on the API's CPU.
+The default flow indexes PDFs in the API. The Kafka flow moves that work into a
+separate container. Both use the same local model and indexing code.
 
 ```mermaid
 flowchart LR
@@ -32,9 +33,10 @@ flowchart LR
 | Embedder | Load pinned MiniLM; generate normalized 384-dimensional vectors | `backend/app/embeddings.py` |
 | Vector store | Idempotent upserts, publication filtering, document-scoped cosine search | `backend/app/vector_store.py` |
 | Ingestion service | Coordinate durable files, indexing, duplicates, and catalogs | `backend/app/service.py` |
-| Compose | Run API/Qdrant; provide one-shot CLI/test/tool containers | `compose.yaml` |
+| Kafka worker | Read saved-PDF jobs, index them, and commit offsets | `backend/app/worker.py` |
+| Compose | Run API/Qdrant plus Kafka and its worker when enabled | `compose.yaml`, `compose.kafka.yaml` |
 
-### Upload and search flow
+### Default upload and search flow
 
 1. `search QUESTION --file PDF` validates arguments and checks API readiness.
 2. The client streams the PDF to `POST /documents`; the API extracts each page.
@@ -57,75 +59,62 @@ LLM-generated answer; cosine similarity is a ranking measure, not confidence.
 
 | Endpoint | Request | Response |
 | --- | --- | --- |
-| `GET /health` | None | API/model/Qdrant readiness and startup detail |
-| `POST /documents` | Multipart field `file` | Completed document, duplicate flag, message |
+| `GET /health` | None | Search readiness, startup detail, and Kafka connectivity in Kafka mode |
+| `POST /documents` | Multipart field `file` | Completed document or `202` with the queued document ID |
 | `GET /documents` | None | Documents, readiness, searchable passage count |
+| `GET /documents/{document_id}` | SHA-256 document ID | `unconfirmed`, `pending`, `ready` with document details, or `failed` with the indexing error |
 | `POST /search` | `question`, optional `top_k` (1–10, default 3), optional SHA-256 `document_id` | Original text, filename, page, score, document/passage IDs |
 
 The CLI has only an HTTP dependency; it never imports backend internals, loads the
 model, or reaches Qdrant directly. The backend has one worker and serializes ingestion.
 Original PDFs, per-collection catalogs, vectors, and the model cache persist in volumes.
+In Kafka mode, a background probe updates broker connectivity about every five
+seconds. On `/health`, `ready` describes search readiness, while `ingestion_ready`
+also checks whether the configured broker is reachable.
 
-### Kafka today
+### Kafka upload flow
 
 ```mermaid
 flowchart LR
-    Producer[Test producer] --> Broker[Optional Kafka KRaft broker]
-    Broker --> Consumer[Test consumer]
-    Consumer --> Check[Verify exact event and print PASS]
+    API[FastAPI] --> Volume[(Shared PDF volume)]
+    API --> Broker[Kafka topic recall-index-jobs]
+    Broker --> Worker[Indexing worker]
+    Volume --> Worker
+    Worker --> Q[(Qdrant)]
+    Worker --> Status[(Document catalog and errors)]
+    Status --> API
 ```
 
-This is an independent infrastructure test. The upload endpoint publishes no events,
-and no indexing consumer exists. Kafka is not needed to run the CLI demo.
-No Streamlit code, service, or dependency is included in the current milestone.
+FastAPI saves the PDF before publishing its ID, filename, and target collection to
+Kafka. It records which attempt Kafka acknowledged before returning
+`202 Accepted`. This keeps a previous attempt's failure from shadowing a new
+upload. A publish error records `unconfirmed` in the active collection when
+there is no acknowledged job. The CLI checks document status until the passages
+are ready, then searches them.
+
+The worker retries Qdrant connection errors and server errors after waits of 5,
+10, and 20 seconds. A continued outage or unexpected error exits with the offset
+uncommitted, so the restarted worker can retry the same PDF. The worker advances
+the offset after the passages are searchable or it has saved a permanent PDF
+failure. Stable IDs make replay safe. Completed documents clear their queue
+receipt and failure files. A newly acknowledged attempt removes the prior
+attempt's failure file.
+
+On SIGTERM, the worker stops taking new jobs and has up to 60 seconds to finish
+its current job and close the consumer. The API and worker share the uploads
+volume, model cache, and Qdrant collection. The broker keeps its log and offsets
+in a named volume.
 
 ## Planned architecture
-
-Everything in this diagram describes **remaining work**, not functionality claimed
-by the current demo.
-
-```mermaid
-flowchart LR
-    CLI[CLI client] --> API[FastAPI]
-    Web[Future Streamlit client] --> API
-    API --> PDFs[(Shared persistent PDF storage)]
-    API --> Jobs[(Durable job status)]
-    API --> Kafka[Kafka document events]
-    Kafka --> Workers[Indexing worker consumers]
-    Workers --> PDFs
-    Workers --> Extract[Extract and chunk pages]
-    Extract --> Embed[Local embeddings]
-    Embed --> Q[(Qdrant)]
-    Workers --> Jobs
-    API --> Search[Question embedding and search]
-    Search --> Q
-    API --> Poll[Job status endpoint]
-```
 
 ### Remaining milestones
 
 | Milestone | Remaining work | Acceptance demonstration |
 | --- | --- | --- |
 | Streamlit | Upload/search UI using the shared HTTP client or the same API endpoints | The same PDFs/questions work in a browser, with honest readiness and errors |
-| Kafka ingestion | Publish document ID/location; return a job ID; add consumer and queued/processing/ready/failed states | A separate worker processes an accepted upload before its passages become searchable |
-| Recovery | Commit offsets after indexing; add bounded retries and failed-job handling; reuse deterministic IDs | Kill a worker mid-job and show recovery without duplicate passages |
 | Scaling | Choose partitions, add consumers, collect timings/resource use | Report repeatable ingestion throughput and search latency; explain CPU/partition limits |
 | Minikube | Deployments, Services, configuration, probes, volumes, worker orchestration | Run upload, processing, retrieval, and persistence tests inside the cluster |
 | Final evidence | Record implemented behavior and document experiments/limits | Teammates can reproduce results and identify what remains planned |
-
-The team can schedule UI and background-processing work independently. Streamlit
-changes the presentation layer; extraction, embeddings, and Qdrant remain behind
-FastAPI. When Kafka changes uploads from a completed document to an accepted job,
-update the HTTP client and add job polling rather than duplicating indexing logic.
-
-Worker recovery requires a durable file location, job status, an offset/acknowledgment
-policy, and duplicate-safe writes. Repeated delivery after a crash must be tolerated;
-the existing deterministic upserts provide a foundation. A single local Kafka broker
-does not provide broker redundancy.
-
-The shared PDF storage backend and durable job-state store remain design decisions.
-Today's JSON catalogs describe finished synchronous ingestion; they are not a
-completed asynchronous job store.
 
 ## Boundaries for future changes
 

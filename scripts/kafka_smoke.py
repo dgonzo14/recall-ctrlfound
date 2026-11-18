@@ -1,4 +1,4 @@
-"""Independent Kafka infrastructure test; PDF ingestion does not publish events yet."""
+"""Verify Kafka connectivity with a fixture on a separate topic."""
 
 import argparse
 from datetime import datetime, timezone
@@ -92,7 +92,7 @@ def main() -> int:
     try:
         event = smoke_test(args.bootstrap_servers, args.topic, args.timeout)
         print(f"PASS Kafka smoke test: published and consumed exact event {event['event_id']} for document {event['document_id']}.")
-        print("This verifies Kafka only. PDF ingestion is synchronous and does not use Kafka yet.")
+        print("This verifies Kafka connectivity. Use the Kafka upload demo to test indexing.")
         return 0
     except Exception as exc:
         print(f"FAIL Kafka smoke test: {exc}", file=sys.stderr)

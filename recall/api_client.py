@@ -88,7 +88,7 @@ class ApiClient:
                 raise RecallError(f"Recall was not ready within {seconds:g}s. Last state: {detail}")
             time.sleep(min(1, remaining))
 
-    def ingest(self, pdf: Path) -> dict:
+    def ingest(self, pdf: Path, *, progress=None) -> dict:
         try:
             with pdf.open("rb") as stream:
                 result = self._request("POST", "/documents", files={
@@ -96,10 +96,29 @@ class ApiClient:
                 })
         except OSError as exc:
             raise RecallError(f"Cannot read PDF: {pdf}. {exc.strerror or exc}") from exc
+        if result.get("status") == "queued" and result.get("document_id"):
+            document_id = result["document_id"]
+            if progress is not None:
+                progress(f"Queued {pdf.name} in Kafka. Waiting for the indexing worker...")
+            result = self._wait_for_indexing(document_id)
         document = result.get("document", {})
         if document.get("status") != "ready" or not document.get("document_id"):
             raise RecallError("The API did not confirm completed indexing. Check 'documents' before retrying.")
         return result
+
+    def _wait_for_indexing(self, document_id: str) -> dict:
+        deadline = time.monotonic() + 240
+        while (remaining := deadline - time.monotonic()) > 0:
+            result = self._request("GET", f"/documents/{document_id}", timeout=min(5, remaining))
+            if result.get("status") == "ready":
+                return {"document": result.get("document") or {}, "duplicate": False,
+                        "message": "Ready. All passages have been indexed."}
+            if result.get("status") == "failed":
+                raise RecallError(result.get("message") or "The worker could not index this PDF.")
+            if result.get("status") != "pending":
+                raise RecallError("The API returned an unexpected indexing status.")
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+        raise RecallError(f"Document {document_id} is still pending. Check the worker logs before reuploading.")
 
     def documents(self) -> dict:
         return self._request("GET", "/documents", timeout=15)
