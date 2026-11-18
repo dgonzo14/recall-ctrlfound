@@ -9,6 +9,9 @@ from pathlib import Path
 @dataclass(frozen=True)
 class Settings:
     qdrant_url: str = field(default_factory=lambda: os.getenv("QDRANT_URL", "http://localhost:6333"))
+    kafka_bootstrap_servers: str = field(
+        default_factory=lambda: os.getenv("KAFKA_BOOTSTRAP_SERVERS", "")
+    )
     collection: str = field(default_factory=lambda: os.getenv("QDRANT_COLLECTION", "recall_course_notes_v1"))
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv("UPLOAD_DIR", "data/uploads")))
     model_cache: Path = field(default_factory=lambda: Path(os.getenv("MODEL_CACHE", "data/models")))
