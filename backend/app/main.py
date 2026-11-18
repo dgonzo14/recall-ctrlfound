@@ -13,14 +13,13 @@ from confluent_kafka import KafkaException, Producer
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
-from .config import Settings
+from .config import INDEX_TOPIC, Settings
 from .pdf_processing import PDFInputError, validate_pdf_header
 from .schemas import DocumentList, IngestResponse, SearchRequest, SearchResponse
 from .service import atomic_write, RecallService, safe_filename
 from .vector_store import VectorStore
 
 logger = logging.getLogger("recall")
-INDEX_TOPIC = "recall-index-jobs"
 
 
 def create_app(settings: Settings | None = None, *, service: RecallService | None = None) -> FastAPI:

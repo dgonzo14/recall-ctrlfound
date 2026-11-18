@@ -5,6 +5,8 @@ from hashlib import sha256
 import os
 from pathlib import Path
 
+INDEX_TOPIC = "recall-index-jobs"
+
 
 @dataclass(frozen=True)
 class Settings:
