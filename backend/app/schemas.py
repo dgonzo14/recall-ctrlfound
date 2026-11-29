@@ -49,6 +49,7 @@ class SearchRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=3, ge=1, le=10, strict=True)
     document_id: str | None = Field(default=None, pattern=DOCUMENT_ID_PATTERN)
+    rerank: bool = Field(default=False, strict=True)
 
     @field_validator("question")
     @classmethod

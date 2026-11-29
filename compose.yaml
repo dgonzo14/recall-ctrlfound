@@ -43,6 +43,9 @@ services:
     profiles: ["cli"]
     environment:
       API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_started
 
   tools:
     build:

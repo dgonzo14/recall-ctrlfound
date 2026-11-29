@@ -123,8 +123,12 @@ class ApiClient:
     def documents(self) -> dict:
         return self._request("GET", "/documents", timeout=15)
 
-    def search(self, question: str, *, top_k: int = 3, document_id: str | None = None) -> dict:
+    def search(
+        self, question: str, *, top_k: int = 3, document_id: str | None = None, rerank: bool = False
+    ) -> dict:
         payload = {"question": question, "top_k": top_k}
         if document_id is not None:
             payload["document_id"] = document_id
+        if rerank:
+            payload["rerank"] = True
         return self._request("POST", "/search", timeout=60, json=payload)

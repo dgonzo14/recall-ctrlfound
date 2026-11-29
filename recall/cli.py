@@ -58,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     search = commands.add_parser("search", help="Ask a question; optionally upload and search a specific PDF.")
     search.add_argument("question", metavar="QUESTION")
     search.add_argument("--top-k", type=result_count, default=3, metavar="N")
+    search.add_argument("--rerank", action="store_true", help="Order the shortlist by MiniLM-L2 relevance.")
     scope = search.add_mutually_exclusive_group()
     scope.add_argument("--file", type=Path, metavar="PDF", help="Index/reuse this PDF, then search only its passages.")
     scope.add_argument("--document-id", type=document_hash, metavar="SHA256", help="Search only this previously indexed document.")
@@ -77,12 +78,16 @@ def _print_document(upload: dict) -> None:
         print("Skipped pages without extractable text: " + ", ".join(map(str, doc["skipped_pages"])))
 
 
-def _print_search(response: dict) -> None:
+def _print_search(response: dict, *, reranked: bool) -> None:
     print(f"\nQuestion: {response['question']}")
     if not response["results"]:
         print(response["message"])
         return
-    print("Original source passages, ordered by cosine similarity (not a confidence percentage).")
+    if reranked:
+        print("Original source passages, ordered by MiniLM-L2 reranker relevance. "
+              "Cosine similarity is not a confidence percentage.")
+    else:
+        print("Original source passages, ordered by cosine similarity (not a confidence percentage).")
     for rank, result in enumerate(response["results"], start=1):
         print(f"\n[{rank}] {result['filename']} | Page {result['page_number']}")
         print(f"Cosine similarity: {result['score']:.4f}")
@@ -143,7 +148,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             scope_id = upload["document"]["document_id"] if upload else args.document_id
-            body = api.search(args.question, top_k=args.top_k, document_id=scope_id)
+            rerank = getattr(args, "rerank", False)
+            body = api.search(args.question, top_k=args.top_k, document_id=scope_id, rerank=rerank)
             if args.json:
                 if upload:
                     body = {**body, "document": upload["document"], "duplicate": upload["duplicate"]}
@@ -151,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 if upload:
                     _print_document(upload)
-                _print_search(body)
+                _print_search(body, reranked=rerank)
             return 0
     except RecallError as exc:
         print(f"Error: {exc}", file=sys.stderr)
