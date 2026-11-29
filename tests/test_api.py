@@ -139,6 +139,22 @@ def test_reranking_reorders_the_shortlist_before_truncating(api, service, monkey
     assert full["results"] == [candidates[i] for i in (8, 9, 6, 7, 4, 5, 2, 3, 0, 1)]
 
 
+def test_reranking_keeps_the_document_scope(api, service, monkeypatch):
+    mine = service.ingest(make_pdf([f"storage mine {i}" for i in range(6)]), "mine.pdf").document.document_id
+    service.ingest(make_pdf([f"storage other {i}" for i in range(6)]), "other.pdf")
+
+    class ReversingCrossEncoder:
+        def predict(self, pairs, **kwargs):
+            return list(range(len(pairs)))
+
+    monkeypatch.setattr("sentence_transformers.CrossEncoder", lambda *args, **kwargs: ReversingCrossEncoder())
+    request = {"question": "storage", "top_k": 10, "document_id": mine}
+    baseline = api.post("/search", json=request).json()["results"]
+    reranked = api.post("/search", json={**request, "rerank": True}).json()["results"]
+    assert {passage["filename"] for passage in reranked} == {"mine.pdf"}
+    assert reranked == baseline[::-1]
+
+
 def test_reranker_failure_only_affects_requests_that_need_it(api, service, sample_pdf, monkeypatch):
     def unavailable(*args, **kwargs):
         raise OSError("Model files unavailable")

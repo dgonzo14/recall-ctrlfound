@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.evaluate_search import evaluate
+from scripts.evaluate_search import evaluate, report_lines
 
 
 TOPIC = {
@@ -56,27 +56,46 @@ def test_reranking_comparison_rejects_changed_passages(changed_fields):
         }, [answer, reranked])
 
 
-def test_api_modes_take_turns_going_first():
+def test_methods_take_turns_going_first_and_reverse_each_round():
     answer = {
         "passage_id": "answer", "filename": "notes.pdf", "page_number": 4, "text": TOPIC["evidence"][0],
     }
     calls = []
 
-    def search(question, method):
-        calls.append((question, method))
-        return [answer]
+    def search(method):
+        def run(question):
+            calls.append((question, method[0]))
+            return [answer]
+        return run
 
-    evaluate([TOPIC], {
-        "semantic": lambda question: search(question, "semantic"),
-        "reranked": lambda question: search(question, "reranked"),
-    }, [answer])
+    evaluate([TOPIC], {method: search(method) for method in ("semantic", "reranked", "keyword")}, [answer])
 
-    for wording, expected in (
-        ("terms", ["semantic", "reranked", "semantic", "reranked", "semantic"]),
-        ("plain", ["reranked", "semantic", "reranked", "semantic", "reranked"]),
+    # One warm-up round, then five timed rounds whose order reverses each time.
+    for wording, rounds in (
+        ("terms", ["srk", "srk", "krs", "srk", "krs", "srk"]),
+        ("plain", ["krs", "krs", "srk", "krs", "srk", "krs"]),
     ):
-        methods = [method for question, method in calls if question == TOPIC["questions"][wording]]
-        assert methods[2::2] == expected
+        methods = "".join(method for question, method in calls if question == TOPIC["questions"][wording])
+        assert methods == "".join(rounds)
+
+
+def test_rank_changes_leave_out_questions_neither_mode_answered():
+    page_only = {"passage_id": "page", "filename": "notes.pdf", "page_number": 4, "text": "Unrelated text."}
+    answer = {"passage_id": "answer", "filename": "notes.pdf", "page_number": 4, "text": TOPIC["evidence"][0]}
+    answered = TOPIC["questions"]["terms"]
+
+    def semantic(question):
+        return [page_only, answer] if question == answered else [page_only]
+
+    def reranked(question):
+        return [answer, page_only] if question == answered else [page_only]
+
+    records = evaluate([TOPIC], {"semantic": semantic, "reranked": reranked, "keyword": lambda _: [page_only]},
+                       [page_only, answer])
+    uploads = [{"filename": "notes.pdf", "page_count": 4, "passage_count": 2, "upload_to_ready_ms": 1000}]
+    summary = next(line for line in report_lines("c", "m", uploads, records) if line.startswith("With reranking"))
+    assert "higher on 1 questions, lower on 0, and stayed at the same rank on 0." in summary
+    assert "Neither mode found a labelled answer for 1." in summary
 
 
 def test_missing_reference_stops_the_benchmark_before_search():

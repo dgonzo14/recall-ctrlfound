@@ -40,8 +40,9 @@ def test_one_command_pdf_search_preserves_sources_and_is_idempotent(cli_api, sam
 
 
 @pytest.mark.parametrize(("flags", "ordering"), [
-    ([], "ordered by cosine similarity"),
-    (["--rerank"], "ordered by MiniLM-L2 reranker relevance"),
+    ([], "\nOriginal source passages, ordered by cosine similarity (not a confidence percentage).\n"),
+    (["--rerank"], "\nOriginal source passages, ordered by MiniLM-L2 reranker relevance. "
+                   "Cosine similarity is not a confidence percentage.\n"),
 ])
 def test_human_output_includes_source_text_and_page(cli_api, tmp_path, capsys, flags, ordering):
     pdf = tmp_path / "storage.pdf"

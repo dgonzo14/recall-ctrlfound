@@ -214,16 +214,19 @@ def report_lines(collection, model, uploads, records):
 
     if "reranked" in methods:
         baseline_ranks, reranked_ranks = [
-            [row["runs"][0]["answer_rank"] or TOP_K + 1 for row in records if row["method"] == method]
+            [row["runs"][0]["answer_rank"] for row in records if row["method"] == method]
             for method in ("semantic", "reranked")
         ]
-        rank_changes = [before - after for before, after in zip(baseline_ranks, reranked_ranks, strict=True)]
+        rank_pairs = list(zip(baseline_ranks, reranked_ranks, strict=True))
+        rank_changes = [(before or TOP_K + 1) - (after or TOP_K + 1) for before, after in rank_pairs if before or after]
         improved = sum(change > 0 for change in rank_changes)
         worsened = sum(change < 0 for change in rank_changes)
+        unanswered = len(rank_pairs) - len(rank_changes)
         lines.extend([
             "",
             f"With reranking, the first labelled answer ranked higher on {improved} questions, "
-            f"lower on {worsened}, and stayed at the same rank on {rank_changes.count(0)}.",
+            f"lower on {worsened}, and stayed at the same rank on {rank_changes.count(0)}."
+            + (f" Neither mode found a labelled answer for {unanswered}." if unanswered else ""),
             "",
             "The benchmark checks that each pair of timed API requests returns the same passages, fields, and scores. "
             "The reranker was chosen using these questions, so the comparison describes this set.",

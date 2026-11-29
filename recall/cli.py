@@ -78,9 +78,16 @@ def _print_document(upload: dict) -> None:
         print("Skipped pages without extractable text: " + ", ".join(map(str, doc["skipped_pages"])))
 
 
-def _print_search(response: dict) -> None:
+def _print_search(response: dict, *, reranked: bool) -> None:
     print(f"\nQuestion: {response['question']}")
-    print(response["message"])
+    if not response["results"]:
+        print(response["message"])
+        return
+    if reranked:
+        print("Original source passages, ordered by MiniLM-L2 reranker relevance. "
+              "Cosine similarity is not a confidence percentage.")
+    else:
+        print("Original source passages, ordered by cosine similarity (not a confidence percentage).")
     for rank, result in enumerate(response["results"], start=1):
         print(f"\n[{rank}] {result['filename']} | Page {result['page_number']}")
         print(f"Cosine similarity: {result['score']:.4f}")
@@ -141,8 +148,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             scope_id = upload["document"]["document_id"] if upload else args.document_id
-            body = api.search(args.question, top_k=args.top_k, document_id=scope_id,
-                              rerank=getattr(args, "rerank", False))
+            rerank = getattr(args, "rerank", False)
+            body = api.search(args.question, top_k=args.top_k, document_id=scope_id, rerank=rerank)
             if args.json:
                 if upload:
                     body = {**body, "document": upload["document"], "duplicate": upload["duplicate"]}
@@ -150,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 if upload:
                     _print_document(upload)
-                _print_search(body)
+                _print_search(body, reranked=rerank)
             return 0
     except RecallError as exc:
         print(f"Error: {exc}", file=sys.stderr)
