@@ -229,6 +229,57 @@ This test publishes a unique fixture to a separate topic and verifies that a
 consumer reads it back. Containers use `kafka:19092`; native host clients use
 `localhost:9092`.
 
+### Search evaluation
+
+The benchmark asks Recall and BM25 keyword search the same 16 questions about
+the two sample PDFs. Each topic has a question that uses course terms and one
+that uses everyday wording.
+
+Start Docker and run the block below from the repo root in Bash or Zsh. It starts
+a separate Docker Compose project named `recall-eval` and creates a fresh
+search index for the run.
+
+```sh
+(
+  export QDRANT_COLLECTION="recall_eval_$(date +%s)" API_PORT=18080 QDRANT_PORT=16333 KAFKA_PORT=19093
+  compose_eval() { docker compose -p recall-eval -f compose.yaml -f compose.kafka.yaml "$@"; }
+  compose_eval up --build -d --wait --wait-timeout 600 &&
+  for attempt in $(seq 1 120); do
+    if compose_eval logs --no-color worker | grep -Fq "for collection $QDRANT_COLLECTION"; then
+      mkdir -p output &&
+      compose_eval run --rm --build -v ./output:/app/output tools \
+        python -m scripts.evaluate_search --collection "$QDRANT_COLLECTION"
+      exit $?
+    fi
+    sleep 1
+  done
+  echo "Evaluation could not start. Check the recall-eval API, Kafka, and worker logs." >&2
+  exit 1
+)
+```
+
+Read the summary in `output/search-evaluation.md`. For individual results and
+timings, open `output/search-evaluation.json`.
+
+- **Quality.** The report shows how often the answer comes first, in the top
+  three, or in the top five. A passage counts as an answer if it contains a
+  labelled excerpt from the expected page. The report also tracks matches by
+  page alone.
+- **Timing.** The report shows how long each PDF takes to become searchable and
+  how long each search takes. Recall's timing includes the API request. BM25's
+  timing covers a local SQLite lookup.
+
+To check what happens when the worker stops, follow the
+[Kafka restart demo](#kafka-upload-and-search-demo). If you use the benchmark
+stack for that demo, keep its project name and ports, start with a fresh
+collection, and index the cloud sample first.
+
+When you're done, stop the benchmark stack.
+
+```sh
+docker compose -p recall-eval -f compose.yaml -f compose.kafka.yaml down
+```
+
 ## Manual checks
 
 There are no automatic GitHub tests. Run the retained checks when making changes:

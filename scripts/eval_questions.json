@@ -1,0 +1,100 @@
+[
+  {
+    "id": "cloud-replication",
+    "filename": "cloud-computing-demo.pdf",
+    "page": 1,
+    "questions": {
+      "terms": "How does running replicas across failure domains improve fault tolerance?",
+      "plain": "How can a website stay open to visitors if one computer dies?"
+    },
+    "evidence": [
+      "Run multiple replicas on separate machines so that one hardware failure does not stop every copy.",
+      "A healthy replica on another machine can serve traffic while the failed instance is replaced."
+    ]
+  },
+  {
+    "id": "cloud-orchestration",
+    "filename": "cloud-computing-demo.pdf",
+    "page": 2,
+    "questions": {
+      "terms": "How does Kubernetes reconcile a Deployment after a node becomes unavailable?",
+      "plain": "If one of my servers goes down, how does Kubernetes get the missing copies of my app running again?"
+    },
+    "evidence": [
+      "When a node becomes unavailable, controllers create replacement Pods on healthy nodes when capacity allows."
+    ]
+  },
+  {
+    "id": "cloud-consumer-groups",
+    "filename": "cloud-computing-demo.pdf",
+    "page": 3,
+    "questions": {
+      "terms": "How are Kafka topic partitions assigned within a consumer group?",
+      "plain": "How can several programs split incoming work so they aren't all doing the same task?"
+    },
+    "evidence": [
+      "Each partition is assigned to at most one active consumer in that group at a time, so members share the processing load instead of each receiving every record."
+    ]
+  },
+  {
+    "id": "cloud-volumes",
+    "filename": "cloud-computing-demo.pdf",
+    "page": 4,
+    "questions": {
+      "terms": "How does mounting a persistent volume preserve a database when its container is replaced?",
+      "plain": "If I replace the container running my database, where should I store its files so I keep my data?"
+    },
+    "evidence": [
+      "Keep database files in a persistent volume mounted at the database's data directory."
+    ]
+  },
+  {
+    "id": "gis-projection",
+    "filename": "GEOS210_GIS_Lecture_Notes.pdf",
+    "page": 4,
+    "questions": {
+      "terms": "What is the difference between defining a projection and projecting a GIS layer?",
+      "plain": "I changed the coordinate system on my map layer. Why did the coordinate numbers stay the same?"
+    },
+    "evidence": [
+      "Defining a projection only writes metadata (for a shapefile, the .prj file) telling software what the coordinates already are; it never changes coordinate values. Projecting transforms the coordinates into a new system."
+    ]
+  },
+  {
+    "id": "gis-resampling",
+    "filename": "GEOS210_GIS_Lecture_Notes.pdf",
+    "page": 6,
+    "questions": {
+      "terms": "Why use nearest-neighbor resampling for a categorical land-cover raster?",
+      "plain": "If I change the pixel size of my land-cover map, how do I keep the original categories?"
+    },
+    "evidence": [
+      "Use nearest neighbor for categorical data (land cover, soil class) because it never invents new values."
+    ]
+  },
+  {
+    "id": "gis-service-area",
+    "filename": "GEOS210_GIS_Lecture_Notes.pdf",
+    "page": 11,
+    "questions": {
+      "terms": "Why use a network service area instead of a Euclidean buffer for travel-time accessibility?",
+      "plain": "Why can't I just draw a circle around a fire station to see where a truck can get in five minutes?"
+    },
+    "evidence": [
+      "Service area — the region reachable within a cost cutoff, e.g., everything within a 5-minute drive of a fire station. Unlike a straight-line buffer, it follows the street network.",
+      "Network distance is almost always longer than Euclidean distance. For accessibility questions (“who is within 10 minutes of a clinic?”), use a service area, not a buffer."
+    ]
+  },
+  {
+    "id": "gis-interpolation",
+    "filename": "GEOS210_GIS_Lecture_Notes.pdf",
+    "page": 12,
+    "questions": {
+      "terms": "How does spatial interpolation estimate groundwater levels at unsampled locations?",
+      "plain": "I measured the water level in a few wells. How can I estimate it between them?"
+    },
+    "evidence": [
+      "Spatial interpolation estimates values at unsampled locations from measured sample points: rainfall from gauges, groundwater levels from wells, or air quality from monitors."
+    ]
+  }
+]
