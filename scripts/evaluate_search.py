@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import closing
 import json
 from math import ceil
+from operator import itemgetter
 import os
 from pathlib import Path
 import re
@@ -27,6 +28,7 @@ STOP_WORDS = set(
 )
 METHODS = {
     "semantic": "Semantic (HTTP API)",
+    "reranked": "Semantic + reranking (HTTP API)",
     "keyword": "Keyword BM25 (in process)",
 }
 QUESTION_TYPES = {"terms": "course_terms", "plain": "everyday_language"}
@@ -44,7 +46,7 @@ def index_samples(api, questions):
         health = api.health()
     library = api.documents()
     if library["documents"] or library["passage_count"]:
-        raise RuntimeError("Use a fresh collection so both searches see only the sample PDFs and uploads are timed.")
+        raise RuntimeError("Use a fresh collection to measure uploads and search only the sample PDFs.")
 
     filenames = dict.fromkeys(question["filename"] for question in questions)
     uploads = []
@@ -134,12 +136,15 @@ def labelled_passages(topic, passages):
     return {"page_rank": set(page_texts), "answer_rank": answer_ids}
 
 
-def time_searches(question, searches, known, labels):
+def time_searches(question, searches, known, labels, *, reverse_first):
     timed_runs = {method: [] for method in searches}
-    for search in searches.values():
+    methods = list(searches.items())
+    if reverse_first:
+        methods.reverse()
+    for _, search in methods:
         search(question["question"])
     for _ in range(REPEATS):
-        for method, search in searches.items():
+        for method, search in methods:
             start = time.perf_counter()
             results = search(question["question"])
             elapsed_ms = (time.perf_counter() - start) * 1000
@@ -151,6 +156,14 @@ def time_searches(question, searches, known, labels):
                 for metric, ids in labels.items()
             }
             timed_runs[method].append({"latency_ms": elapsed_ms, **ranks, "results": results})
+        methods.reverse()
+    if "reranked" in timed_runs:
+        by_id = itemgetter("passage_id")
+        for baseline, reranked in zip(timed_runs["semantic"], timed_runs["reranked"], strict=True):
+            baseline_passages = sorted(baseline["results"], key=by_id)
+            reranked_passages = sorted(reranked["results"], key=by_id)
+            if baseline_passages != reranked_passages:
+                raise RuntimeError(f'Reranking changed candidates or passage fields: {question["id"]}.')
     return [{"question": question, "method": method, "runs": runs} for method, runs in timed_runs.items()]
 
 
@@ -159,12 +172,12 @@ def evaluate(topics, searches, passages):
     records = []
     for topic in topics:
         labels = labelled_passages(topic, passages)
-        for wording, kind in QUESTION_TYPES.items():
+        for index, (wording, kind) in enumerate(QUESTION_TYPES.items()):
             question = {
                 "id": f'{topic["id"]}-{wording}', "type": kind, "question": topic["questions"][wording],
                 "filename": topic["filename"], "page": topic["page"], "evidence": topic["evidence"],
             }
-            records.extend(time_searches(question, searches, known, labels))
+            records.extend(time_searches(question, searches, known, labels, reverse_first=bool(index % 2)))
     return records
 
 
@@ -172,22 +185,22 @@ def report_lines(collection, model, uploads, records):
     pages = sum(doc["page_count"] for doc in uploads)
     passages = sum(doc["passage_count"] for doc in uploads)
     questions = len({row["question"]["id"] for row in records})
+    evaluated_methods = {row["method"] for row in records}
+    methods = {method: label for method, label in METHODS.items() if method in evaluated_methods}
     lines = [
         "# Recall search evaluation", "",
-        f"Small demo corpus of {len(uploads)} bundled PDFs, {pages} pages, and {passages} passages. "
-        f"Ran {questions} questions against collection `{collection}` with `{model}` for semantic search.", "",
+        f"This run used {len(uploads)} bundled PDFs with {pages} pages and {passages} passages. "
+        f"The benchmark sent {questions} queries to collection `{collection}`. "
+        f"Recall used `{model}` for semantic search.", "",
         "## Retrieval quality", "",
-        "A page hit means a result came from the expected PDF page. An answer hit requires that the "
-        "result also contain a labelled excerpt that answers both versions of the question. "
-        "The benchmark checks that each excerpt exists in the indexed source. "
-        "Valid answers outside the labelled excerpts can be missed. "
-        "Quality uses the first timed ranking for each question. "
-        "Top three matches Recall's default display limit.", "",
+        "A page hit means a result came from the expected PDF page. An answer hit also requires a labelled excerpt. "
+        "The same excerpts apply to both wordings of each topic. A valid answer elsewhere can go uncounted. "
+        "The table uses the first timed ranking per question. Recall shows three results by default.", "",
         "| Search | Questions | Answer at 1 | Answer in top 3 | Answer in top 5 | Page at 1 | Page in top 5 |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     groups = {"All": None, "Course terms": "course_terms", "Everyday language": "everyday_language"}
-    for method, label in METHODS.items():
+    for method, label in methods.items():
         for group, kind in groups.items():
             runs = [row["runs"][0] for row in records if row["method"] == method
                     and (kind is None or row["question"]["type"] == kind)]
@@ -199,30 +212,47 @@ def report_lines(collection, model, uploads, records):
             rates = " | ".join(f"{count}/{len(runs)} ({count / len(runs):.1%})" for count in counts)
             lines.append(f"| {label} | {group} | {rates} |")
 
+    if "reranked" in methods:
+        baseline_ranks, reranked_ranks = [
+            [row["runs"][0]["answer_rank"] or TOP_K + 1 for row in records if row["method"] == method]
+            for method in ("semantic", "reranked")
+        ]
+        rank_changes = [before - after for before, after in zip(baseline_ranks, reranked_ranks, strict=True)]
+        improved = sum(change > 0 for change in rank_changes)
+        worsened = sum(change < 0 for change in rank_changes)
+        lines.extend([
+            "",
+            f"With reranking, the first labelled answer ranked higher on {improved} questions, "
+            f"lower on {worsened}, and stayed at the same rank on {rank_changes.count(0)}.",
+            "",
+            "The benchmark checks that each pair of timed API requests returns the same passages, fields, and scores. "
+            "The reranker was chosen using these questions, so the comparison describes this set.",
+        ])
+
+    reranking_timing = " Reranked requests also include MiniLM-L2 scoring and sorting." if "reranked" in methods else ""
     lines.extend([
         "", "## Warm search latency", "",
-        f"One warm-up and {REPEATS} timed runs per question and method. "
-        "The script alternates methods and scores the results after timing. "
-        "The API timing includes the HTTP round trip, query embedding, and Qdrant search. "
-        "The keyword timing covers a query to already-built local SQLite FTS5. "
-        "These timings represent different execution paths. p95 uses the nearest-rank percentile.", "",
+        f"Each method gets one warm-up and {REPEATS} timed runs per question. "
+        "The first method changes between the two wordings of each topic, and the order reverses after each round. "
+        "API timing includes the HTTP round trip, embedding, and Qdrant search."
+        f"{reranking_timing} "
+        "BM25 timing covers a local SQLite query. The 95th percentile uses the nearest-rank method.", "",
         "| Search | Timed queries | Median | p95 |", "| --- | ---: | ---: | ---: |",
     ])
-    for method, label in METHODS.items():
+    for method, label in methods.items():
         timings = sorted(run["latency_ms"] for row in records if row["method"] == method for run in row["runs"])
         p95 = timings[ceil(.95 * len(timings)) - 1]
         lines.append(f"| {label} | {len(timings)} | {median(timings):.3f} ms | {p95:.3f} ms |")
 
     lines.extend([
         "", "## Fresh Kafka uploads", "",
-        "Sequential client-observed upload-to-ready time includes status polling "
-        "at up to one-second intervals.", "",
+        "The client uploads one PDF at a time and polls for readiness up to once per second.", "",
         "| PDF | Passages | Upload to ready |", "| --- | ---: | ---: |",
     ])
     for doc in uploads:
         lines.append(f'| {doc["filename"]} | {doc["passage_count"]} | {doc["upload_to_ready_ms"] / 1000:.3f} s |')
-    lines.extend(["", "## Two retrieval examples", ""])
-    lines.extend(example_lines(records))
+    lines.extend(["", "## Semantic search and BM25 examples", ""])
+    lines.extend(example_lines([row for row in records if row["method"] != "reranked"]))
     return lines
 
 
@@ -243,7 +273,7 @@ def example_lines(records):
             answer = f'an answer at rank {run["answer_rank"]}' if run["answer_rank"] else "no labelled answer"
             page = f'a page hit at rank {run["page_rank"]}' if run["page_rank"] else "no page hit"
             outcomes.append(f'{METHODS[row["method"]]} returned {answer} and {page}.')
-        yield (f'- **{question["question"]}** Expected {question["filename"]}, page {question["page"]}. '
+        yield (f'- **{question["question"]}** The expected source is {question["filename"]}, page {question["page"]}. '
                f'{" ".join(outcomes)}')
         row = pair[preferred]
         run = row["runs"][0]
@@ -268,16 +298,18 @@ def main():
     parser.add_argument("--qdrant-url", default="http://qdrant:6333")
     parser.add_argument("--collection", required=True)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "output")
+    parser.add_argument("--rerank", action="store_true", help="Also benchmark Recall's server-side reranking.")
     args = parser.parse_args()
     try:
         topics = json.loads(Path(__file__).with_name("eval_questions.json").read_text(encoding="utf-8"))
         with ApiClient(args.api_url) as api, closing(sqlite3.connect(":memory:")) as database:
             model, uploads = index_samples(api, topics)
             passages = read_passages(args.qdrant_url, args.collection, uploads)
-            records = evaluate(topics, {
-                "semantic": lambda question: api.search(question, top_k=TOP_K)["results"],
-                "keyword": KeywordSearch(database, passages),
-            }, passages)
+            searches = {"semantic": lambda question: api.search(question, top_k=TOP_K)["results"]}
+            if args.rerank:
+                searches["reranked"] = lambda question: api.search(question, top_k=TOP_K, rerank=True)["results"]
+            searches["keyword"] = KeywordSearch(database, passages)
+            records = evaluate(topics, searches, passages)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         raw = {"collection": args.collection, "model": model, "uploads": uploads, "queries": records}
         report = report_lines(args.collection, model, uploads, records)

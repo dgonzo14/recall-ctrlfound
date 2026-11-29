@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from .config import Settings
 from .pdf_processing import chunk_pages, extract_pages, PDFInputError
+from .reranking import PassageReranker
 from .schemas import Document, DocumentList, DocumentStatus, IngestResponse, SearchRequest, SearchResponse
 from .vector_store import VectorStore
 
@@ -40,6 +41,7 @@ class RecallService:
         self.settings = settings
         self.embedder = embedder
         self.store = store
+        self.reranker = PassageReranker(settings.model_cache)
         self._ingestion_lock = threading.Lock()
         settings.upload_dir.mkdir(parents=True, exist_ok=True)
         # Collections have independent document catalogs, while original PDF bytes
@@ -188,5 +190,10 @@ class RecallService:
             message = "No indexed passages were found for this document." if request.document_id else "Your index is empty. Upload a text-based PDF to get started."
             return SearchResponse(question=request.question, results=[], message=message)
         vector = self.embedder.encode([request.question])[0]
-        results = self.store.search(vector, request.top_k, request.document_id)
-        return SearchResponse(question=request.question, results=results, message="Retrieved source passages, ordered by cosine similarity.")
+        limit = max(5, request.top_k) if request.rerank else request.top_k
+        results = self.store.search(vector, limit, request.document_id)
+        message = "Retrieved source passages, ordered by cosine similarity."
+        if request.rerank:
+            results = self.reranker.rank(request.question, results)[:request.top_k]
+            message = "Retrieved source passages, ordered by MiniLM-L2 reranker relevance."
+        return SearchResponse(question=request.question, results=results, message=message)

@@ -57,6 +57,18 @@ docker compose run --rm cli search "How do services share a stream of work?" --t
 `docker compose run --rm cli --help` for all commands.
 Global flags such as `--json` and `--wait 600` go before the subcommand.
 
+Use `--rerank` to order results with MiniLM-L2.
+
+```sh
+docker compose run --rm --build cli search "How does failover work?" --rerank
+```
+
+Reranking is off by default. To enable it through the API, add `"rerank": true`
+to the `POST /search` body. Recall asks Qdrant for five candidates, or `top_k`
+if it is higher. Recall reranks those passages and returns up to `top_k`.
+The `score` field still holds the original cosine similarity. The API
+downloads MiniLM-L2 on first use if the model is missing from its cache.
+
 ### Sample questions
 
 | Question | Expected sample page |
@@ -231,9 +243,12 @@ consumer reads it back. Containers use `kafka:19092`; native host clients use
 
 ### Search evaluation
 
-The benchmark asks Recall and BM25 keyword search the same 16 questions about
-the two sample PDFs. Each topic has a question that uses course terms and one
-that uses everyday wording.
+Recall and BM25 search the same two sample PDFs. The benchmark asks two
+versions of each topic, one in course terms and one in everyday language.
+
+To compare Recall with and without reranking, run `export RECALL_EVAL_RERANK=1`
+before the block below. Both API modes request five passages per question.
+The warm-up loads MiniLM-L2 before timing begins.
 
 Start Docker and run the block below from the repo root in Bash or Zsh. It starts
 a separate Docker Compose project named `recall-eval` and creates a fresh
@@ -242,13 +257,17 @@ search index for the run.
 ```sh
 (
   export QDRANT_COLLECTION="recall_eval_$(date +%s)" API_PORT=18080 QDRANT_PORT=16333 KAFKA_PORT=19093
+  benchmark_args=()
+  if [ "${RECALL_EVAL_RERANK:-0}" = 1 ]; then
+    benchmark_args+=(--rerank)
+  fi
   compose_eval() { docker compose -p recall-eval -f compose.yaml -f compose.kafka.yaml "$@"; }
   compose_eval up --build -d --wait --wait-timeout 600 &&
   for attempt in $(seq 1 120); do
     if compose_eval logs --no-color worker | grep -Fq "for collection $QDRANT_COLLECTION"; then
       mkdir -p output &&
       compose_eval run --rm --build -v ./output:/app/output tools \
-        python -m scripts.evaluate_search --collection "$QDRANT_COLLECTION"
+        python -m scripts.evaluate_search --collection "$QDRANT_COLLECTION" "${benchmark_args[@]}"
       exit $?
     fi
     sleep 1
@@ -261,13 +280,11 @@ search index for the run.
 Read the summary in `output/search-evaluation.md`. For individual results and
 timings, open `output/search-evaluation.json`.
 
-- **Quality.** The report shows how often the answer comes first, in the top
-  three, or in the top five. A passage counts as an answer if it contains a
-  labelled excerpt from the expected page. The report also tracks matches by
-  page alone.
-- **Timing.** The report shows how long each PDF takes to become searchable and
-  how long each search takes. Recall's timing includes the API request. BM25's
-  timing covers a local SQLite lookup.
+- The quality table shows how often a labelled answer ranks first, in the top
+  three, or in the top five. It also counts matches by page alone.
+- The timing tables show how long uploads take to become searchable and how
+  long warm searches take. Recall's timing includes the HTTP request, while
+  BM25's timing covers a local SQLite lookup.
 
 To check what happens when the worker stops, follow the
 [Kafka restart demo](#kafka-upload-and-search-demo). If you use the benchmark

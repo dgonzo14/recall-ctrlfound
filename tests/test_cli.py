@@ -39,15 +39,20 @@ def test_one_command_pdf_search_preserves_sources_and_is_idempotent(cli_api, sam
     assert cli_api.get("/documents").json()["passage_count"] == before
 
 
-def test_human_output_includes_source_text_and_page(cli_api, tmp_path, capsys):
+@pytest.mark.parametrize(("flags", "ordering"), [
+    ([], "ordered by cosine similarity"),
+    (["--rerank"], "ordered by MiniLM-L2 reranker relevance"),
+])
+def test_human_output_includes_source_text_and_page(cli_api, tmp_path, capsys, flags, ordering):
     pdf = tmp_path / "storage.pdf"
     pdf.write_bytes(make_pdf(["persistent storage survives container replacement"]))
-    assert cli.main(["search", "How is data retained?", "--file", str(pdf)]) == 0
+    assert cli.main(["search", "How is data retained?", "--file", str(pdf), *flags]) == 0
     output = capsys.readouterr()
     assert "Processing storage.pdf" in output.err
     assert "Ready: storage.pdf" in output.out
     assert "storage.pdf | Page 1" in output.out
     assert "persistent storage survives container replacement" in output.out
+    assert ordering in output.out
     assert "Cosine similarity:" in output.out
 
 

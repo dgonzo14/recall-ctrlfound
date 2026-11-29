@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from .config import DOCUMENT_ID_PATTERN, INDEX_TOPIC, Settings
 from .pdf_processing import PDFInputError, validate_pdf_header
+from .reranking import RerankingError
 from .schemas import DocumentList, DocumentStatus, IndexJob, IngestResponse, SearchRequest, SearchResponse
 from .service import atomic_write, RecallService, safe_filename
 from .vector_store import VectorStore
@@ -194,6 +195,9 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
     def search(request: SearchRequest, recall: RecallService = Depends(require_service)):
         try:
             return recall.search(request)
+        except RerankingError as exc:
+            logger.exception("Reranking failed")
+            raise HTTPException(503, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 

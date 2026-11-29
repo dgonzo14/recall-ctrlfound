@@ -56,6 +56,7 @@ def test_empty_middle_page_is_reported_without_shifting_references(api, service)
     {"question": "cloud", "top_k": True}, {"question": "cloud", "top_k": "3"},
     {"question": "cloud", "top_k": None}, {},
     {"question": "cloud", "document_id": "not-a-hash"},
+    {"question": "cloud", "rerank": "true"}, {"question": "cloud", "rerank": None},
 ])
 def test_invalid_search_inputs(api, payload):
     assert api.post("/search", json=payload).status_code == 422
@@ -113,3 +114,40 @@ def test_search_returns_original_sources_and_enforces_limit(api, service, sample
     passage = result.json()["results"][0]
     assert passage["filename"] == "sample.pdf" and 1 <= passage["page_number"] <= 4
     assert passage["text"] and isinstance(passage["score"], float)
+
+
+def test_reranking_reorders_the_shortlist_before_truncating(api, service, monkeypatch):
+    service.ingest(make_pdf([f"storage page {i}" for i in range(12)]), "notes.pdf")
+    request = {"question": "storage"}
+
+    class StubCrossEncoder:
+        def predict(self, pairs, **kwargs):
+            return [index // 2 for index in range(len(pairs))]
+
+    monkeypatch.setattr("sentence_transformers.CrossEncoder", lambda *args, **kwargs: StubCrossEncoder())
+    baseline = api.post("/search", json=request).json()
+    assert baseline == api.post("/search", json={**request, "rerank": False}).json()
+    candidates = api.post("/search", json={**request, "top_k": 10}).json()["results"]
+    assert len(candidates) == 10
+    assert baseline["results"] == candidates[:3]
+    assert "cosine similarity" in baseline["message"]
+
+    default = api.post("/search", json={**request, "rerank": True}).json()
+    assert default["results"] == [candidates[i] for i in (4, 2, 3)]
+    assert "MiniLM-L2 reranker" in default["message"]
+    full = api.post("/search", json={**request, "rerank": True, "top_k": 10}).json()
+    assert full["results"] == [candidates[i] for i in (8, 9, 6, 7, 4, 5, 2, 3, 0, 1)]
+
+
+def test_reranker_failure_only_affects_requests_that_need_it(api, service, sample_pdf, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("Model files unavailable")
+
+    monkeypatch.setattr("sentence_transformers.CrossEncoder", unavailable)
+    request = {"question": "storage", "rerank": True}
+    assert api.post("/search", json=request).json()["results"] == []
+    service.ingest(sample_pdf, "notes.pdf")
+    failed = api.post("/search", json=request)
+    assert failed.status_code == 503 and "Reranking failed" in failed.json()["detail"]
+    baseline = api.post("/search", json={**request, "rerank": False})
+    assert baseline.status_code == 200 and len(baseline.json()["results"]) == 3
