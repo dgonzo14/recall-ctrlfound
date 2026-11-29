@@ -49,6 +49,7 @@ class RecallService:
         self.metadata_dir.mkdir(parents=True, exist_ok=True)
         self.failure_dir = self.metadata_dir / "failures" / settings.pipeline_id
         self.queued_dir = self.metadata_dir / "queued" / settings.pipeline_id
+        self.unconfirmed_dir = self.metadata_dir / "unconfirmed" / settings.pipeline_id
 
     def _is_ready(self, document: Document) -> bool:
         return (document.pipeline_id == self.settings.pipeline_id
@@ -58,21 +59,22 @@ class RecallService:
         suffix = f"-{job_id.hex}" if job_id is not None else ""
         return self.failure_dir / f"{document_id}{suffix}.txt"
 
-    def _read_job_receipt(self, document_id: str) -> str | None:
+    @staticmethod
+    def _read_job_receipt(path: Path) -> str | None:
         try:
-            return (self.queued_dir / f"{document_id}.txt").read_text(encoding="ascii")
+            return path.read_text(encoding="ascii")
         except FileNotFoundError:
             return None
 
-    def record_unconfirmed_job(self, document_id: str) -> None:
-        self.queued_dir.mkdir(parents=True, exist_ok=True)
-        # An empty receipt records a real upload attempt without overwriting any acknowledged job.
-        (self.queued_dir / f"{document_id}.txt").touch()
+    def record_unconfirmed_job(self, document_id: str, job_id: UUID) -> None:
+        self.unconfirmed_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write(self.unconfirmed_dir / f"{document_id}.txt", job_id.hex.encode("ascii"))
 
     def record_queued_job(self, document_id: str, job_id: UUID) -> None:
-        previous = self._read_job_receipt(document_id)
+        path = self.queued_dir / f"{document_id}.txt"
+        previous = self._read_job_receipt(path)
         self.queued_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write(self.queued_dir / f"{document_id}.txt", job_id.hex.encode("ascii"))
+        atomic_write(path, job_id.hex.encode("ascii"))
         if previous != job_id.hex:
             try:
                 self._failure_path(document_id, UUID(previous) if previous else None).unlink(missing_ok=True)
@@ -86,6 +88,7 @@ class RecallService:
     def _clear_job_status(self, document_id: str) -> None:
         try:
             (self.queued_dir / f"{document_id}.txt").unlink(missing_ok=True)
+            (self.unconfirmed_dir / f"{document_id}.txt").unlink(missing_ok=True)
             self._failure_path(document_id, None).unlink(missing_ok=True)
             for failure in self.failure_dir.glob(f"{document_id}-*.txt"):
                 failure.unlink(missing_ok=True)
@@ -93,8 +96,15 @@ class RecallService:
             logger.warning("Could not clear completed job status for %s", document_id, exc_info=True)
 
     def document_status(self, document_id: str, *, include_jobs: bool = True) -> DocumentStatus | None:
-        # Read the receipt before checking readiness so cleanup cannot hide a just-completed job.
-        receipt = self._read_job_receipt(document_id) if include_jobs else None
+        # Read receipts before checking readiness so cleanup cannot hide a just-completed job.
+        queued = None
+        receipt = None
+        if include_jobs:
+            filename = f"{document_id}.txt"
+            unconfirmed = self._read_job_receipt(self.unconfirmed_dir / filename)
+            # Read the acknowledged receipt last so it keeps priority during concurrent uploads.
+            queued = self._read_job_receipt(self.queued_dir / filename)
+            receipt = unconfirmed if not queued and unconfirmed is not None else queued
         manifest_path = self.metadata_dir / f"{document_id}.json"
         if manifest_path.exists():
             document = Document.model_validate_json(manifest_path.read_bytes())
@@ -104,17 +114,18 @@ class RecallService:
                 return DocumentStatus(status="ready", document=document)
         if not include_jobs:
             return None
-        if receipt == "":
-            return DocumentStatus(status="unconfirmed", message="PDF saved. Kafka delivery has not been confirmed.")
-        job_id = UUID(receipt) if receipt else None
-        try:
-            message = self._failure_path(document_id, job_id).read_text(encoding="utf-8")
-        except FileNotFoundError:
-            pass
-        else:
-            return DocumentStatus(status="failed", message=message)
-        if job_id is not None:
+        if receipt != "":  # Legacy empty receipts have no job ID to match.
+            job_id = UUID(receipt) if receipt else None
+            try:
+                message = self._failure_path(document_id, job_id).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                pass
+            else:
+                return DocumentStatus(status="failed", message=message)
+        if queued:
             return DocumentStatus(status="pending")
+        if receipt is not None:
+            return DocumentStatus(status="unconfirmed", message="PDF saved. Kafka delivery has not been confirmed.")
         return None
 
     def ingest(self, content: bytes, filename: str, *, pdf_already_saved: bool = False) -> IngestResponse:

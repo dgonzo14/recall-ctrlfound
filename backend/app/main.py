@@ -169,7 +169,7 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
                     raise KafkaException(error)
             except (KafkaException, BufferError, TimeoutError) as exc:
                 logger.warning("Kafka delivery failed for %s: %s", document_id, exc)
-                recall.record_unconfirmed_job(document_id)
+                recall.record_unconfirmed_job(document_id, job_id)
                 raise HTTPException(503, "The PDF was saved, but Kafka delivery could not be confirmed. Retry the upload.") from exc
 
             # Promote this attempt only after Kafka acknowledges it. Older failures belong to older attempts.

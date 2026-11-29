@@ -77,6 +77,45 @@ def test_broker_failure_leaves_upload_unconfirmed(service, sample_pdf, monkeypat
         assert api.get(f"/documents/{document_id}").json()["status"] == "unconfirmed"
 
 
+@pytest.mark.parametrize("failure_before_timeout", [False, True])
+def test_worker_failure_surfaces_after_delivery_timeout(service, monkeypatch, failure_before_timeout):
+    settings = replace(service.settings, kafka_bootstrap_servers="kafka:19092")
+    content = b"%PDF-1.4\nInvalid document"
+    document_id = sha256(content).hexdigest()
+    jobs = []
+    producer = Mock()
+
+    def produce(_topic, *, key, value, on_delivery):
+        job = IndexJob.model_validate_json(value)
+        jobs.append(job)
+        if len(jobs) == 2:
+            on_delivery(None, None)
+            return
+        if len(jobs) == 1 and failure_before_timeout:
+            index_job(job, service)
+        on_delivery(KafkaError(KafkaError._MSG_TIMED_OUT), None)
+
+    producer.produce.side_effect = produce
+    monkeypatch.setattr(main, "Producer", lambda config: producer)
+    with TestClient(main.create_app(settings, service=service)) as api:
+        files = {"file": ("broken.pdf", content, "application/pdf")}
+        status_url = f"/documents/{document_id}"
+        assert api.post("/documents", files=files).status_code == 503
+        if not failure_before_timeout:
+            assert api.get(status_url).json()["status"] == "unconfirmed"
+            index_job(jobs[0], service)
+
+        status = api.get(status_url).json()
+        assert status["status"] == "failed"
+        assert "PDF" in status["message"]
+
+        assert api.post("/documents", files=files).status_code == 202
+        assert api.get(status_url).json()["status"] == "pending"
+
+        assert api.post("/documents", files=files).status_code == 503
+        assert api.get(status_url).json()["status"] == "pending"
+
+
 def test_kafka_health_probe_does_not_block_search_readiness(service, monkeypatch):
     settings = replace(service.settings, kafka_bootstrap_servers="kafka:19092")
     probe_started, unblock_probe = Event(), Event()
@@ -103,12 +142,17 @@ def test_kafka_health_probe_does_not_block_search_readiness(service, monkeypatch
 
 
 @pytest.mark.parametrize("other_collection", [False, True])
+@pytest.mark.parametrize("legacy_receipt", [False, True])
 def test_unconfirmed_status_is_limited_to_kafka_mode_and_its_collection(
-    service, sample_pdf, monkeypatch, other_collection,
+    service, sample_pdf, monkeypatch, other_collection, legacy_receipt,
 ):
     document_id = sha256(sample_pdf).hexdigest()
     (service.settings.upload_dir / f"{document_id}.pdf").write_bytes(sample_pdf)
-    service.record_unconfirmed_job(document_id)
+    if legacy_receipt:
+        service.queued_dir.mkdir(parents=True)
+        (service.queued_dir / f"{document_id}.txt").touch()
+    else:
+        service.record_unconfirmed_job(document_id, uuid4())
     assert service.document_status(document_id).status == "unconfirmed"
 
     settings = service.settings
