@@ -31,3 +31,6 @@ models
 uploads
 qdrant_storage
 my-notes
+
+**/node_modules
+frontend/dist

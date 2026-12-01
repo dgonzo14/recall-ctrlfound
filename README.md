@@ -19,6 +19,8 @@ docker compose up --build -d --wait --wait-timeout 600
 docker compose run --rm --build cli demo --top-k 1
 ```
 
+Then open <http://localhost:3000> to use the web UI, or keep using the CLI below.
+
 Repository access is required to clone. The first build downloads dependencies;
 first startup downloads the pretrained model, with about 91 MB of weights. Allow
 several minutes and several GB of disk space. Subsequent runs reuse the cache.
@@ -113,6 +115,28 @@ receives a higher weight?" The recommendation and sensitivity discussion is on
 page 14. Start with the hospital question, then use two or three other topics for
 a short demo. Recall returns source passages and page references for you to read.
 
+## Web UI
+
+`docker compose up` also starts a browser interface at <http://localhost:3000>.
+It shows whether Recall is ready, uploads PDFs, lists indexed documents, and
+searches all documents or a single PDF. Results show the passage text,
+filename, page number, and similarity score.
+
+The UI is a React app in `frontend/`, served by nginx (`Dockerfile.ui`). nginx
+forwards `/api/*` requests to the API, so the backend needs no changes. Set
+`UI_PORT` in `.env` to use a port other than 3000.
+
+To work on the UI with live reloading, keep the Compose stack running and start
+the Vite dev server (requires Node 22):
+
+```sh
+cd frontend
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173>. The dev server forwards `/api/*` to `localhost:8000`.
+
 ## EC2 deployment
 
 The existing EC2 deployment runs the API and Qdrant with Docker and uses
@@ -120,6 +144,25 @@ synchronous indexing. See the [cloud design](cloud-design.md#deployed-state-on-t
 for the running configuration. On a host using Compose, set `API_HOST` to
 change which interface publishes the API. Qdrant and Kafka use loopback for
 their published ports.
+
+### Adding the web UI on EC2
+
+The EC2 host runs containers with `docker run`, and its API container is named
+`recall-api` on the `recall-net` network. From the Recall source directory on
+the instance, build the UI and point it at that container:
+
+```sh
+docker build -f Dockerfile.ui -t recall-ui:ec2 .
+docker run -d --name recall-ui --network recall-net \
+  -e API_UPSTREAM=http://recall-api:8000 \
+  -p 80:80 --restart unless-stopped recall-ui:ec2
+```
+
+The existing security group allows port 80, so the UI is available at
+`http://<instance-public-address>`. Like the API on port 8000, it has no login,
+so anyone with the address can search and upload. If the build runs out of
+memory on the `t3.micro`, build the image on an x86_64 machine, then transfer
+it with `docker save` and `docker load`.
 
 ## Kubernetes with Minikube
 
@@ -333,7 +376,7 @@ Container-to-container addresses remain `api:8000` and `qdrant:6333`.
 | Docker unavailable | Start Docker Desktop and check `docker info` |
 | API or model not ready | Run `docker compose run --rm cli --wait 600 health`; inspect `docker compose logs --tail 100 api qdrant` |
 | Model download failed | Check internet access to Hugging Face, then restart the API |
-| Port already in use | Change `API_PORT`, `QDRANT_PORT`, or `KAFKA_PORT` in `.env`, then rerun Compose |
+| Port already in use | Change `API_PORT`, `UI_PORT`, `QDRANT_PORT`, or `KAFKA_PORT` in `.env`, then rerun Compose |
 | PDF not found | Mount its folder and pass the container path `/files/...` |
 | PDF has no extractable text | Use an unencrypted text-based PDF; OCR is not included |
 | Upload timed out or index incomplete | Run `docker compose run --rm cli documents` before retrying; reuploading the same PDF repairs incomplete indexing |
