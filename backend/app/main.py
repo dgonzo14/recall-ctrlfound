@@ -194,7 +194,8 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
     @app.get("/documents/{document_id}/file")
     def get_document_file(document_id: Annotated[str, Path(pattern=DOCUMENT_ID_PATTERN)],
                           recall: RecallService = Depends(require_service)):
-        if recall.document_status(document_id) is None:
+        status = recall.document_status(document_id, include_jobs=False)
+        if status is None or status.document is None:
             raise HTTPException(404, "No document matches this document ID in the current collection.")
         pdf_path = recall.settings.upload_dir / f"{document_id}.pdf"
         if not pdf_path.is_file():

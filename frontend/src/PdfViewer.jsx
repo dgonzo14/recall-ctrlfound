@@ -34,7 +34,9 @@ function PdfViewer({ target, onClose }) {
   }
 
   // Focus the close button on open, lock body scroll, and close on Escape.
+  // On close, return focus to whatever opened the viewer.
   useEffect(() => {
+    const opener = document.activeElement
     closeBtnRef.current?.focus()
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -46,6 +48,7 @@ function PdfViewer({ target, onClose }) {
     return () => {
       document.body.style.overflow = previousOverflow
       window.removeEventListener('keydown', handleKeyDown)
+      opener?.focus?.()
     }
   }, [onClose])
 
@@ -112,7 +115,10 @@ function PdfViewer({ target, onClose }) {
         const wrap = pageWrapRef.current
         const canvas = canvasRef.current
         const textContainer = textLayerRef.current
-        if (!wrap || !canvas || !textContainer) return
+        if (!wrap || !canvas || !textContainer) {
+          setLoading(false)
+          return
+        }
 
         wrap.style.setProperty('--total-scale-factor', String(scale))
         wrap.style.setProperty('--scale-round-x', '1px')
@@ -260,21 +266,25 @@ function PdfViewer({ target, onClose }) {
         </header>
 
         <div className="viewer-stage" ref={stageRef}>
-          {error ? (
+          {error && (
             <p className="feedback is-error viewer-message" role="alert">
               {error}
             </p>
-          ) : (
-            <div className={`pdf-page-wrap${loading ? ' is-loading' : ''}`} ref={pageWrapRef}>
-              <canvas ref={canvasRef} className="pdf-canvas" />
-              <div ref={textLayerRef} className="textLayer pdf-text-layer" />
-              {loading && (
-                <div className="viewer-loading" role="status">
-                  Loading page…
-                </div>
-              )}
-            </div>
           )}
+          {/* Stays mounted during errors so the canvas refs exist when the next page renders. */}
+          <div
+            className={`pdf-page-wrap${loading ? ' is-loading' : ''}`}
+            ref={pageWrapRef}
+            hidden={Boolean(error)}
+          >
+            <canvas ref={canvasRef} className="pdf-canvas" />
+            <div ref={textLayerRef} className="textLayer pdf-text-layer" />
+            {loading && (
+              <div className="viewer-loading" role="status">
+                Loading page…
+              </div>
+            )}
+          </div>
         </div>
       </section>
     </div>

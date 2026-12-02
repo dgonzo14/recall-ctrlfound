@@ -65,7 +65,7 @@ function App() {
 
   return (
     <main className="desk">
-      <header className="masthead">
+      <header className="masthead" inert={Boolean(viewerTarget)}>
         <div className="brand">
           <svg className="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
             <rect width="28" height="28" rx="6" fill="currentColor" />
@@ -81,7 +81,6 @@ function App() {
           <button
             type="button"
             className="theme-toggle"
-            aria-pressed={theme === 'dark'}
             onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -101,7 +100,7 @@ function App() {
       </header>
 
       {showNotice && (
-        <div className={`notice ${noticeTone}`} role="status">
+        <div className={`notice ${noticeTone}`} role="status" inert={Boolean(viewerTarget)}>
           <p className="notice-main">{health.detail}</p>
           {health.phase === 'unreachable' && (
             <p className="notice-sub">Start the Recall API and this page will connect automatically.</p>
@@ -109,7 +108,7 @@ function App() {
         </div>
       )}
 
-      <div className="workspace">
+      <div className="workspace" inert={Boolean(viewerTarget)}>
         <SearchPanel
           ready={ready}
           documents={documents}
