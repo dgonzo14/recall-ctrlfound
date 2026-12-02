@@ -34,9 +34,7 @@ function PdfViewer({ target, onClose }) {
   }
 
   // Focus the close button on open, lock body scroll, and close on Escape.
-  // On close, return focus to whatever opened the viewer.
   useEffect(() => {
-    const opener = document.activeElement
     closeBtnRef.current?.focus()
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -48,7 +46,6 @@ function PdfViewer({ target, onClose }) {
     return () => {
       document.body.style.overflow = previousOverflow
       window.removeEventListener('keydown', handleKeyDown)
-      opener?.focus?.()
     }
   }, [onClose])
 
@@ -57,7 +54,7 @@ function PdfViewer({ target, onClose }) {
     const cache = docCacheRef.current
     return () => {
       for (const promise of cache.values()) {
-        promise.then((doc) => doc.destroy()).catch(() => {})
+        promise.then((doc) => doc.loadingTask.destroy()).catch(() => {})
       }
       cache.clear()
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import DocumentsPanel from './DocumentsPanel.jsx'
 import PdfViewer from './PdfViewer.jsx'
 import SearchPanel from './SearchPanel.jsx'
@@ -25,7 +25,19 @@ function App() {
 
   const ready = Boolean(health?.ready)
   const ingestionReady = Boolean(health?.ingestion_ready)
+  const openerRef = useRef(null)
+  const openViewer = useCallback((result) => {
+    // Remember what opened the viewer before `inert` blurs it, so closing can return focus there.
+    openerRef.current = document.activeElement
+    setViewerTarget(result)
+  }, [])
   const closeViewer = useCallback(() => setViewerTarget(null), [])
+
+  useEffect(() => {
+    if (viewerTarget || !openerRef.current) return
+    openerRef.current.focus?.()
+    openerRef.current = null
+  }, [viewerTarget])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -60,6 +72,10 @@ function App() {
   }, [ready, libraryVersion])
 
   const documents = library?.documents ?? []
+  // A scoped PDF that is no longer ready (e.g. after a library refresh) falls back to all documents.
+  const activeDocumentId = documents.some((doc) => doc.document_id === documentId && doc.status === 'ready')
+    ? documentId
+    : ''
   const showNotice = Boolean(health && (!ready || !ingestionReady))
   const noticeTone = health && STARTING_PHASES.includes(health.phase) ? 'is-starting' : 'is-down'
 
@@ -112,10 +128,10 @@ function App() {
         <SearchPanel
           ready={ready}
           documents={documents}
-          documentId={documentId}
+          documentId={activeDocumentId}
           onDocumentChange={setDocumentId}
           activePassageId={viewerTarget?.passage_id ?? null}
-          onOpenResult={setViewerTarget}
+          onOpenResult={openViewer}
         />
 
         <aside className="shelf" aria-label="Course notes library">
@@ -126,7 +142,7 @@ function App() {
           <DocumentsPanel
             library={library}
             ready={ready}
-            selectedDocumentId={documentId}
+            selectedDocumentId={activeDocumentId}
             onSelectDocument={(id) => setDocumentId((current) => (current === id ? '' : id))}
           />
         </aside>

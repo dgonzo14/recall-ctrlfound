@@ -66,6 +66,7 @@ function UploadPanel({ ready, onUploaded }) {
       setStatus('')
       setError('Choose a PDF file with a .pdf extension.')
       setFile(null)
+      if (inputRef.current) inputRef.current.value = ''
       return
     }
     pickFile(dropped)

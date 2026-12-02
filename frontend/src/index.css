@@ -510,7 +510,7 @@ body {
 .viewer-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .viewer-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .viewer-close { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
-.viewer-close:hover { background: var(--accent-hover); color: var(--on-accent); }
+.viewer-btn.viewer-close:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-accent); }
 
 .viewer-stage {
   flex: 1;
@@ -518,7 +518,7 @@ body {
   padding: 24px;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: safe center;
 }
 
 .viewer-message { max-width: 52ch; width: 100%; }
