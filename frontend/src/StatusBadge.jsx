@@ -18,9 +18,9 @@ function StatusBadge({ health }) {
   }
 
   return (
-    <span className={`badge ${tone}`} title={health?.detail}>
-      <span className="dot" aria-hidden="true" />
-      {label}
+    <span className={`badge is-${tone}`} title={health?.detail} aria-live="polite">
+      <span className="badge-dot" aria-hidden="true" />
+      <span>{label}</span>
     </span>
   )
 }

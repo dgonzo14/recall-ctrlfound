@@ -167,3 +167,17 @@ def test_reranker_failure_only_affects_requests_that_need_it(api, service, sampl
     assert failed.status_code == 503 and "Reranking failed" in failed.json()["detail"]
     baseline = api.post("/search", json={**request, "rerank": False})
     assert baseline.status_code == 200 and len(baseline.json()["results"]) == 3
+
+
+def test_get_document_file_serves_pdf_and_validates_id(api, service, sample_pdf):
+    document = service.ingest(sample_pdf, "sample.pdf").document
+    ok = api.get(f"/documents/{document.document_id}/file")
+    assert ok.status_code == 200
+    assert ok.headers["content-type"].startswith("application/pdf")
+    assert ok.content == sample_pdf
+
+    assert api.get(f"/documents/{'0' * 64}/file").status_code == 404
+    assert api.get("/documents/not-a-hash/file").status_code == 422
+
+    (service.settings.upload_dir / f"{document.document_id}.pdf").unlink()
+    assert api.get(f"/documents/{document.document_id}/file").status_code == 404

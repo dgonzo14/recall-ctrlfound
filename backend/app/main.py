@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from confluent_kafka import KafkaException, Producer
 from fastapi import Depends, FastAPI, File, HTTPException, Path, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .config import DOCUMENT_ID_PATTERN, INDEX_TOPIC, Settings
 from .pdf_processing import PDFInputError, validate_pdf_header
@@ -190,6 +190,17 @@ def create_app(settings: Settings | None = None, *, service: RecallService | Non
         if status is None:
             raise HTTPException(404, "No indexing record matches this document ID in the current collection.")
         return status
+
+    @app.get("/documents/{document_id}/file")
+    def get_document_file(document_id: Annotated[str, Path(pattern=DOCUMENT_ID_PATTERN)],
+                          recall: RecallService = Depends(require_service)):
+        status = recall.document_status(document_id, include_jobs=False)
+        if status is None or status.document is None:
+            raise HTTPException(404, "No document matches this document ID in the current collection.")
+        pdf_path = recall.settings.upload_dir / f"{document_id}.pdf"
+        if not pdf_path.is_file():
+            raise HTTPException(404, "The stored PDF file is missing.")
+        return FileResponse(pdf_path, media_type="application/pdf")
 
     @app.post("/search", response_model=SearchResponse)
     def search(request: SearchRequest, recall: RecallService = Depends(require_service)):

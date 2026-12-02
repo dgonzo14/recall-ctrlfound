@@ -118,13 +118,21 @@ a short demo. Recall returns source passages and page references for you to read
 ## Web UI
 
 `docker compose up` also starts a browser interface at <http://localhost:3000>.
-It shows whether Recall is ready, uploads PDFs, lists indexed documents, and
-searches all documents or a single PDF. Results show the passage text,
-filename, page number, and similarity score.
+It shows whether Recall is ready, uploads PDFs (drag one onto the page or
+browse), lists indexed documents, and searches all documents or a single PDF.
+Click a PDF in the library to search only that file. Tick **Rerank results**
+to reorder matches with the reranker.
+
+Results show the passage text, filename, page number, and similarity score,
+with the words from your question highlighted. Click a result to open its page
+in a PDF viewer with the passage highlighted. **Copy citation** copies the
+filename and page. The page also offers example questions, remembers your last
+five searches, and has a light/dark mode button.
 
 The UI is a React app in `frontend/`, served by nginx (`Dockerfile.ui`). nginx
-forwards `/api/*` requests to the API, so the backend needs no changes. Set
-`UI_PORT` in `.env` to use a port other than 3000.
+forwards `/api/*` requests to the API. The viewer loads PDFs from
+`GET /documents/{document_id}/file`, which serves only fully indexed
+documents. Set `UI_PORT` in `.env` to use a port other than 3000.
 
 To work on the UI with live reloading, keep the Compose stack running and start
 the Vite dev server (requires Node 22):
@@ -148,8 +156,12 @@ their published ports.
 ### Adding the web UI on EC2
 
 The EC2 host runs containers with `docker run`, and its API container is named
-`recall-api` on the `recall-net` network. From the Recall source directory on
-the instance, build the UI and point it at that container:
+`recall-api` on the `recall-net` network. The PDF viewer needs the
+`/documents/{document_id}/file` route, so first rebuild the API image from this
+version (`docker build -f Dockerfile.api -t recall-api:ec2 .`) and recreate the
+`recall-api` container with the same `docker run` options it uses now. Then,
+from the Recall source directory on the instance, build the UI and point it at
+that container:
 
 ```sh
 docker build -f Dockerfile.ui -t recall-ui:ec2 .
