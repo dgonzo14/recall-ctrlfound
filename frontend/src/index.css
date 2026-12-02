@@ -1,6 +1,6 @@
 /* Recall study-desk tokens: light-mode first, 6 core colors + derivations */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --font-ui: 'Bricolage Grotesque', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-passage: 'Source Serif 4', Georgia, 'Times New Roman', serif;
 
@@ -22,8 +22,8 @@
   --bad-soft: #faeae8;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
+    color-scheme: dark;
     --bg: #0e1614;
     --sheet: #172320;
     --tray: #111b18;
@@ -40,7 +40,6 @@
     --mark-ink: #f3cf62;
     --bad: #f0796d;
     --bad-soft: #2e1917;
-  }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -89,7 +88,26 @@ body {
 .masthead h1 { margin: 0; font-size: 2rem; font-weight: 700; letter-spacing: -0.035em; line-height: 1.02; }
 .tagline { margin: 3px 0 0; font-size: 0.95rem; color: var(--muted); }
 
-/* Status pill & banner */
+/* Theme toggle, status pill & banner */
+.masthead-actions { display: flex; align-items: center; gap: 10px; }
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.theme-toggle:hover { border-color: var(--border-strong); }
+.theme-toggle svg { width: 15px; height: 15px; }
+
 .badge {
   display: inline-flex;
   align-items: center;

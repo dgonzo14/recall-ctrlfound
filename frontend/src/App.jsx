@@ -5,6 +5,14 @@ import SearchPanel from './SearchPanel.jsx'
 import StatusBadge from './StatusBadge.jsx'
 import UploadPanel from './UploadPanel.jsx'
 
+function readTheme() {
+  try {
+    return localStorage.getItem('recall.theme') === 'dark' ? 'dark' : 'light'
+  } catch {
+    return 'light'
+  }
+}
+
 const STARTING_PHASES = ['starting', 'waiting_for_qdrant', 'loading_model']
 
 function App() {
@@ -13,10 +21,20 @@ function App() {
   const [libraryVersion, setLibraryVersion] = useState(0)
   const [documentId, setDocumentId] = useState('')
   const [viewerTarget, setViewerTarget] = useState(null)
+  const [theme, setTheme] = useState(readTheme)
 
   const ready = Boolean(health?.ready)
   const ingestionReady = Boolean(health?.ingestion_ready)
   const closeViewer = useCallback(() => setViewerTarget(null), [])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      localStorage.setItem('recall.theme', theme)
+    } catch {
+      // Storage can be blocked; the toggle still works for this visit.
+    }
+  }, [theme])
 
   useEffect(() => {
     function checkHealth() {
@@ -59,7 +77,27 @@ function App() {
             <p className="tagline">Search your course notes by meaning.</p>
           </div>
         </div>
-        <StatusBadge health={health} />
+        <div className="masthead-actions">
+          <button
+            type="button"
+            className="theme-toggle"
+            aria-pressed={theme === 'dark'}
+            onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              {theme === 'dark' ? (
+                <>
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+                </>
+              ) : (
+                <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+              )}
+            </svg>
+            {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+          </button>
+          <StatusBadge health={health} />
+        </div>
       </header>
 
       {showNotice && (
