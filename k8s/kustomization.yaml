@@ -5,4 +5,6 @@ resources:
   - 01-storage.yaml
   - 02-qdrant.yaml
   - 03-api.yaml
-  - 04-smoke-job.yaml
+  - 05-kafka.yaml
+  - 06-worker.yaml
+  - 07-ui.yaml

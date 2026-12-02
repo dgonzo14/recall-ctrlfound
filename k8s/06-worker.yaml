@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recall-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: recall-worker
+  template:
+    metadata:
+      labels:
+        app: recall-worker
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: recall-api:local
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "backend.app.worker"]
+          envFrom:
+            - configMapRef:
+                name: recall-config
+          volumeMounts:
+            - name: uploads
+              mountPath: /data/uploads
+            - name: model-cache
+              mountPath: /models
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: recall-uploads
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: recall-model-cache

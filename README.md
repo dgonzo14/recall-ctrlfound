@@ -178,16 +178,17 @@ it with `docker save` and `docker load`.
 
 ## Kubernetes with Minikube
 
-This milestone follows the Lab 4 workflow locally: build the images, load them
-into Minikube, apply YAML resources, inspect the pods, and delete a pod to show
-self-healing. It does not create a public endpoint, contact AWS, or require AWS
-credentials. The API remains at one replica because synchronous ingestion and
-the current persistent volumes are not designed for multiple API writers.
+Minikube runs the browser UI, API, Kafka, indexing worker, and Qdrant together.
+An upload queues a job in Kafka. The worker reads the saved PDF and indexes it
+in Qdrant. Search goes directly from the API to Qdrant. This local deployment
+uses one replica per workload and exposes the UI only through a local forward.
 
-Build the two images used by the cluster:
+Build the images used by the cluster. The CLI is needed only for the optional
+smoke job:
 
 ```sh
 docker build -f Dockerfile.api -t recall-api:local .
+docker build -f Dockerfile.ui -t recall-ui:local .
 docker build -f Dockerfile.cli -t recall-cli:local .
 ```
 
@@ -195,64 +196,71 @@ Start a local cluster with enough memory for Qdrant and the embedding model,
 then copy the local images into it:
 
 ```sh
-minikube start --driver=docker --cpus=2 --memory=4096
+minikube start --driver=docker --cpus=4 --memory=6144
 minikube image load recall-api:local
+minikube image load recall-ui:local
 minikube image load recall-cli:local
 ```
 
-The files under `k8s/` are the ConfigMap, persistent storage, Qdrant
-StatefulSet and Service, Recall Deployment and Service, and a one-time CLI Job.
-Apply them together, then wait for the same readiness checks used by Compose:
+Apply the manifests to your local Minikube cluster. Keep the existing volume
+claims if upgrading an earlier Recall deployment:
 
 ```sh
-kubectl delete job recall-smoke --ignore-not-found
-kubectl apply -k k8s
-kubectl wait --for=condition=ready pod -l app=qdrant --timeout=180s
-kubectl wait --for=condition=available deployment/recall-api --timeout=600s
-kubectl wait --for=condition=complete job/recall-smoke --timeout=700s
-kubectl get pods
-kubectl logs job/recall-smoke
+kubectl --context minikube apply -k k8s
+kubectl --context minikube rollout status statefulset/recall-kafka --timeout=300s
+kubectl --context minikube rollout status deployment/recall-api --timeout=600s
+kubectl --context minikube rollout status deployment/recall-ui --timeout=120s
+kubectl --context minikube get pods,pvc
+kubectl --context minikube port-forward service/recall-ui 3001:80
 ```
 
-The Job should report **Ready** or **Already indexed**, **4 pages**, **8
-passages**, and a Page 1 result. To inspect the internal API from the host, keep
-this command running and open <http://localhost:18000/docs> in a browser. Port
-`18000` avoids colliding with a Compose API that is still using host port
-`8000`:
+Open <http://localhost:3001/>. Check that `/api/health` reports
+`"ingestion": "kafka"` and `"ingestion_ready": true`. Upload a fresh copy
+of the GIS sample and wait for **Ready**, then ask the hospital drive-time
+question and open the PDF on page 11. An already indexed file reuses its
+existing passages. The first startup downloads the embedding model if it
+isn't cached. Check `kubectl --context minikube logs deployment/recall-worker`
+if an upload stays queued.
+
+### Demonstrate worker recovery and API replacement
+
+To make the queue visible, scale the worker to zero and upload a PDF that has
+not been indexed in this collection. After the UI shows **Queued**, start the
+worker again. The same upload should finish without submitting the file again:
 
 ```sh
-kubectl port-forward service/recall-api 18000:8000
+kubectl --context minikube scale deployment/recall-worker --replicas=0
+kubectl --context minikube wait --for=delete pod -l app=recall-worker --timeout=90s
+# Upload from the UI. Once it shows Queued:
+kubectl --context minikube scale deployment/recall-worker --replicas=1
 ```
 
-Demonstrate self-healing and persistent data by deleting the API pod, waiting
-for its replacement, and running the demo Job again:
+After a file is indexed, delete the API pod and wait for its replacement:
 
 ```sh
-kubectl delete pod -l app=recall-api
-kubectl wait --for=condition=ready pod -l app=recall-api --timeout=600s
-kubectl get pods
-kubectl delete job recall-smoke
-kubectl apply -f k8s/04-smoke-job.yaml
-kubectl wait --for=condition=complete job/recall-smoke --timeout=700s
-kubectl logs job/recall-smoke
+kubectl --context minikube delete pod -l app=recall-api --wait=false
+kubectl --context minikube get pods -l app=recall-api --watch
 ```
 
-The second Job should say **Already indexed**, proving that the upload catalog
-and Qdrant vectors survived pod replacement. Stop the workloads without
-deleting the three data claims:
+The UI forward stays attached to the UI pod. After a new API pod reaches
+`1/1`, search again and open the same PDF without uploading it again.
+
+The CLI smoke job is separate and uses the four-page cloud sample:
 
 ```sh
-kubectl delete job recall-smoke --ignore-not-found
-kubectl delete deployment recall-api
-kubectl delete statefulset qdrant
-kubectl delete service recall-api qdrant
-kubectl delete configmap recall-config
-kubectl get pvc
+kubectl --context minikube delete job recall-smoke --ignore-not-found
+kubectl --context minikube apply -f k8s/04-smoke-job.yaml
+kubectl --context minikube wait --for=condition=complete job/recall-smoke --timeout=700s
+kubectl --context minikube logs job/recall-smoke
 ```
 
-Do not use `kubectl delete -k k8s` for routine cleanup: it also deletes the
-PersistentVolumeClaims and their stored demo data. Use `minikube stop` when you
-want to pause the entire local cluster while retaining it.
+Use `minikube stop` to pause the cluster without deleting the PDFs, model
+cache, Qdrant index, or Kafka data. The API and worker share local claims on one
+node. The bundled broker and storage are for a local demo, not a production
+cluster.
+
+The [final demo slides](docs/recall-final-demo.pptx) include the Minikube
+architecture diagram.
 
 ## Kafka upload and search demo
 

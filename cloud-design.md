@@ -79,11 +79,11 @@ different storage requirements.
 - Lab 4 deploys a single stateless movie application. Recall deploys the API as
   a Deployment and Qdrant as a StatefulSet because vector data must retain a
   stable persistent identity.
-- Lab 4 demonstrates three interchangeable replicas. Recall starts with one API
-  replica and one Qdrant replica because ingestion is synchronous and the
-  current persistent storage is not designed for multiple API writers.
+- Lab 4 demonstrates three interchangeable replicas. Recall keeps one replica
+  per workload for the local demo. The API and worker share storage on a
+  single node.
 - Lab 4 uses a NodePort Service and `minikube service` for local browser access.
-  Recall initially keeps both Services internal and uses `kubectl port-forward`
+  Recall keeps its Services internal and uses `kubectl port-forward`
   for local access; public exposure belongs to the later cloud design.
 - Lab 4 requires a Secret for AWS credentials. Recall does not create an empty
   or placeholder runtime Secret because this phase has no sensitive settings.
@@ -190,38 +190,42 @@ The API health check calls `GET /health`. Recall is ready only after its storage
 is writable, Qdrant responds, and the embedding model has loaded. Kubernetes
 must preserve this distinction between a running process and a ready service.
 
-## 3. Kubernetes target
+## 3. Kubernetes deployment
 
-The Kubernetes manifests orchestrate the API and Qdrant using synchronous
-indexing. Kafka indexing runs via the Compose configuration.
+The Minikube manifests run the same Kafka upload and search flow as the
+Kafka-enabled Compose setup. The browser uploads to the API; the API saves
+the PDF and queues a job. The worker reads the saved PDF and writes the
+searchable passages to Qdrant.
 
 ### Workload mapping
 
 | Container role | Kubernetes resource | Reason |
 | --- | --- | --- |
 | Recall API | Deployment | Long-running, stateless process with data mounted separately |
+| Web UI | Deployment | Serves the browser and forwards requests to the API Service |
+| Indexing worker | Deployment | Consumes Kafka jobs and reads PDFs from the shared volume |
+| Kafka | StatefulSet | Keeps the broker identity, jobs, and offsets across restarts |
 | Qdrant | StatefulSet | Long-running service whose stored vectors must survive pod replacement |
-| CLI command | Job or local client | One command runs to completion |
-| Integration tools | Job | A verification run completes and exits |
-| Kafka, later | StatefulSet | Broker identity and data must persist |
+| CLI smoke test | Job | Optional check that runs to completion |
 
 ### Services
 
 - A headless ClusterIP Service exposes Qdrant only inside the cluster.
 - A ClusterIP Service exposes the Recall API to other cluster workloads.
-- Public exposure is deferred to the later cloud deployment design.
+- The UI proxies through that Service. Forwarding the UI on loopback keeps
+  the browser connected to its UI pod when only the API pod is replaced.
+- The Kafka Service is internal to the cluster.
 
 ### Configuration
 
-A ConfigMap will contain non-secret settings such as `QDRANT_URL`,
-`QDRANT_COLLECTION`, `UPLOAD_DIR`, and `MODEL_CACHE`. No AWS credentials or
-other cloud secrets belong in this first Kubernetes design.
+A ConfigMap supplies `KAFKA_BOOTSTRAP_SERVERS`, `QDRANT_URL`,
+`QDRANT_COLLECTION`, `UPLOAD_DIR`, and `MODEL_CACHE` to the API and worker.
+No AWS credentials or other cloud secrets belong in the Kubernetes manifests.
 
 ### Persistent storage
 
-PersistentVolumeClaims will back API uploads, the model cache, and Qdrant data.
-The specific StorageClass and underlying cloud volume are deferred until a
-cloud platform is selected.
+PersistentVolumeClaims store the shared PDFs and model cache, the Qdrant
+index, and Kafka's log and offsets. The Minikube setup uses local claims.
 
 ### Probes
 
@@ -234,10 +238,10 @@ cloud platform is selected.
 
 ### Scaling constraints
 
-The first Kubernetes version keeps one API replica and one Qdrant replica. The
-current API performs synchronous ingestion and uses local persistent paths, so
-adding API replicas before shared storage and ingestion coordination are
-designed could create inconsistent behavior.
+This setup uses one node and one replica per workload. Multiple nodes need
+storage that both the API and indexing worker can mount. More API replicas,
+Kafka partitions and consumers, and broker replication each need separate
+testing before this is suitable for a shared deployment.
 
 ## Acceptance criteria for this phase
 

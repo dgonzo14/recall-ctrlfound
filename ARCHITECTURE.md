@@ -1,14 +1,16 @@
 # Recall architecture and remaining milestones
 
-## Current milestone: CLI semantic search
+## Current architecture
 
-**Implemented:** a user gives the CLI a PDF and a question, then receives relevant
-original passages with filename, one-based PDF page number, and cosine similarity.
-The default flow indexes PDFs in the API. The Kafka flow moves that work into a
-separate container. Both use the same local model and indexing code.
+The React UI and Python CLI use the same FastAPI endpoints. Both return original
+passages with a filename, PDF page number, and cosine similarity. The browser
+also opens the PDF at the source page. Minikube runs the complete Kafka workflow;
+Compose runs the same workflow with its Kafka overlay. Plain Compose and the
+documented EC2 installation index directly inside the API.
 
 ```mermaid
 flowchart LR
+    Browser[React UI] --> API
     Person[Teammate in terminal] --> CLI[Python CLI]
     CLI --> HTTP[Reusable API client]
     HTTP --> API[FastAPI]
@@ -36,7 +38,7 @@ flowchart LR
 | Kafka worker | Read saved-PDF jobs, index them, and commit offsets | `backend/app/worker.py` |
 | Compose | Run API/Qdrant plus Kafka and its worker when enabled | `compose.yaml`, `compose.kafka.yaml` |
 
-### Default upload and search flow
+### Direct indexing and search flow
 
 1. `search QUESTION --file PDF` validates arguments and checks API readiness.
 2. The client streams the PDF to `POST /documents`; the API extracts each page.
@@ -63,10 +65,11 @@ LLM-generated answer; cosine similarity is a ranking measure, not confidence.
 | `POST /documents` | Multipart field `file` | Completed document or `202` with the queued document ID |
 | `GET /documents` | None | Documents, readiness, searchable passage count |
 | `GET /documents/{document_id}` | SHA-256 document ID | `unconfirmed`, `pending`, `ready` with document details, or `failed` with the indexing error |
-| `POST /search` | `question`, optional `top_k` (1–10, default 3), optional SHA-256 `document_id` | Original text, filename, page, score, document/passage IDs |
+| `GET /documents/{document_id}/file` | SHA-256 document ID | Original PDF for a ready document |
+| `POST /search` | `question`, optional `top_k` (1–10, default 3), `document_id`, and `rerank` | Original text, filename, page, score, document/passage IDs |
 
 The CLI has only an HTTP dependency; it never imports backend internals, loads the
-model, or reaches Qdrant directly. The backend has one worker and serializes ingestion.
+model, or reaches Qdrant directly. The indexing service serializes ingestion.
 Original PDFs, per-collection catalogs, vectors, and the model cache persist in volumes.
 In Kafka mode, a background probe updates broker connectivity about every five
 seconds. On `/health`, `ready` describes search readiness, while `ingestion_ready`
@@ -103,7 +106,19 @@ attempt's failure file.
 On SIGTERM, the worker stops taking new jobs and has up to 60 seconds to finish
 its current job and close the consumer. The API and worker share the uploads
 volume, model cache, and Qdrant collection. The broker keeps its log and offsets
-in a named volume.
+on persistent storage.
+
+### Kubernetes deployment
+
+The Minikube bundle runs React/nginx, FastAPI, the indexing worker, Kafka, and
+Qdrant. nginx proxies browser requests through the API Service. A port-forward
+to the UI stays attached when Kubernetes replaces only the API pod. The API and
+worker share the uploads and model claims; Kafka and Qdrant each have their
+own claim. The CLI smoke job can be run separately.
+
+This is a single-node demo with one replica per workload. The API and worker
+can share the ReadWriteOnce claims on that node. A multi-node setup would need
+shared storage across nodes and separate validation of replication and failover.
 
 ## Planned architecture
 
@@ -111,14 +126,12 @@ in a named volume.
 
 | Milestone | Remaining work | Acceptance demonstration |
 | --- | --- | --- |
-| Streamlit | Upload/search UI using the shared HTTP client or the same API endpoints | The same PDFs/questions work in a browser, with honest readiness and errors |
 | Scaling | Choose partitions, add consumers, collect timings/resource use | Report repeatable ingestion throughput and search latency; explain CPU/partition limits |
-| Minikube | Deployments, Services, configuration, probes, volumes, worker orchestration | Run upload, processing, retrieval, and persistence tests inside the cluster |
-| Final evidence | Record implemented behavior and document experiments/limits | Teammates can reproduce results and identify what remains planned |
+| Shared deployment | Multi-node storage, access control, TLS and backups | Users can access private notes without public upload or search |
 
 ## Boundaries for future changes
 
 - Keep model and Qdrant access in backend/worker code with one shared indexing path.
 - Preserve original text, filenames, page references, deterministic IDs, and volumes.
-- Keep CLI commands usable while adding the web interface.
+- Keep the CLI and web interface on the same API.
 - Verify each new milestone before marking planned behavior as implemented.

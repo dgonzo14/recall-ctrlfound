@@ -1,0 +1,75 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: recall-ui-nginx
+data:
+  default.conf: |
+    server {
+        listen 80;
+        root /usr/share/nginx/html;
+        client_max_body_size 26m;
+
+        location /api/ {
+            proxy_pass http://recall-api:8000/;
+            proxy_connect_timeout 2s;
+            proxy_read_timeout 600s;
+            proxy_send_timeout 600s;
+        }
+
+        location ~* ^/assets/.+\.mjs$ {
+            types { text/javascript mjs; }
+        }
+
+        location / {
+            try_files $uri /index.html;
+        }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recall-ui
+spec:
+  selector:
+    app: recall-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recall-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: recall-ui
+  template:
+    metadata:
+      labels:
+        app: recall-ui
+    spec:
+      containers:
+        - name: nginx
+          image: recall-ui:local
+          imagePullPolicy: IfNotPresent
+          # Mount the Kubernetes proxy config rather than rendering the Compose template.
+          command: ["nginx", "-g", "daemon off;"]
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          volumeMounts:
+            - name: nginx-config
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+      volumes:
+        - name: nginx-config
+          configMap:
+            name: recall-ui-nginx

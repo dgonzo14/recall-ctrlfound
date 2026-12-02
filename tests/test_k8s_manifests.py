@@ -27,6 +27,7 @@ def test_config_matches_the_container_contract_without_aws_credentials():
     assert config["data"] == {
         "QDRANT_URL": "http://qdrant:6333",
         "QDRANT_COLLECTION": "recall_course_notes_v1",
+        "KAFKA_BOOTSTRAP_SERVERS": "recall-kafka:19092",
         "UPLOAD_DIR": "/data/uploads",
         "MODEL_CACHE": "/models",
         "HF_HOME": "/models",
@@ -41,7 +42,6 @@ def test_config_matches_the_container_contract_without_aws_credentials():
 def test_each_stateful_directory_has_its_own_portable_claim():
     claims = resources_by_kind("PersistentVolumeClaim")
 
-    assert set(claims) == {"recall-uploads", "recall-model-cache", "qdrant-data"}
     assert {
         name: claim["spec"]["resources"]["requests"]["storage"]
         for name, claim in claims.items()
@@ -49,6 +49,7 @@ def test_each_stateful_directory_has_its_own_portable_claim():
         "recall-uploads": "5Gi",
         "recall-model-cache": "5Gi",
         "qdrant-data": "10Gi",
+        "recall-kafka-data": "2Gi",
     }
     assert all(claim["spec"]["accessModes"] == ["ReadWriteOnce"] for claim in claims.values())
     assert all("storageClassName" not in claim["spec"] for claim in claims.values())
@@ -114,17 +115,66 @@ def test_recall_api_uses_internal_service_persistent_data_and_safe_probes():
     assert liveness["tcpSocket"] == {"port": 8000}
 
 
-def test_kustomize_bundle_includes_a_cli_job_that_waits_for_the_api():
+def test_kustomize_bundle_starts_the_full_stack_without_running_the_smoke_job():
     kustomization = next(resource for resource in load_resources() if resource.get("kind") == "Kustomization")
-    job = resources_by_kind("Job")["recall-smoke"]
+    kinds = {}
+    for filename in kustomization["resources"]:
+        for resource in yaml.safe_load_all((K8S_DIR / filename).read_text()):
+            kinds.setdefault(resource["kind"], set()).add(resource["metadata"]["name"])
+    assert kinds["Deployment"] == {"recall-api", "recall-worker", "recall-ui"}
+    assert kinds["StatefulSet"] == {"qdrant", "recall-kafka"}
+    assert "Job" not in kinds
 
-    assert kustomization["resources"] == [
-        "00-config.yaml",
-        "01-storage.yaml",
-        "02-qdrant.yaml",
-        "03-api.yaml",
-        "04-smoke-job.yaml",
+
+def test_broker_endpoint_is_internal_and_persists_offsets():
+    service = resources_by_kind("Service")["recall-kafka"]["spec"]
+    config = resources_by_kind("ConfigMap")["recall-config"]["data"]
+    pod = resources_by_kind("StatefulSet")["recall-kafka"]["spec"]["template"]
+    broker = pod["spec"]["containers"][0]
+    env = {item["name"]: item["value"] for item in broker["env"]}
+
+    port = service["ports"][0]["port"]
+    assert service["selector"] == pod["metadata"]["labels"]
+    assert service.get("type", "ClusterIP") == "ClusterIP"
+    assert "nodePort" not in service["ports"][0]
+    assert config["KAFKA_BOOTSTRAP_SERVERS"] == f"recall-kafka:{port}"
+    assert env["KAFKA_ADVERTISED_LISTENERS"] == f"INTERNAL://recall-kafka:{port}"
+    assert env["KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR"] == "1"
+    assert broker["volumeMounts"] == [{"name": "data", "mountPath": env["KAFKA_LOG_DIRS"]}]
+    assert pod["spec"]["volumes"] == [
+        {"name": "data", "persistentVolumeClaim": {"claimName": "recall-kafka-data"}}
     ]
+
+
+def test_worker_uses_the_same_index_and_files_as_the_api():
+    deployments = resources_by_kind("Deployment")
+    api = deployments["recall-api"]["spec"]["template"]["spec"]
+    worker = deployments["recall-worker"]["spec"]["template"]["spec"]
+    container = worker["containers"][0]
+    api_container = api["containers"][0]
+
+    assert container["command"] == ["python", "-m", "backend.app.worker"]
+    for field in ("image", "envFrom", "volumeMounts"):
+        assert container[field] == api_container[field]
+    assert worker["volumes"] == api["volumes"]
+    assert worker["terminationGracePeriodSeconds"] == 60
+
+
+def test_ui_goes_through_the_api_service_and_loads_the_pdf_worker():
+    service = resources_by_kind("Service")["recall-ui"]["spec"]
+    spec = resources_by_kind("Deployment")["recall-ui"]["spec"]["template"]
+    container = spec["spec"]["containers"][0]
+    config = resources_by_kind("ConfigMap")["recall-ui-nginx"]["data"]["default.conf"]
+
+    assert service["selector"] == spec["metadata"]["labels"]
+    assert "proxy_pass http://recall-api:8000/;" in config
+    assert "types { text/javascript mjs; }" in config
+    assert container["volumeMounts"][0]["subPath"] == "default.conf"
+    assert spec["spec"]["volumes"][0]["configMap"]["name"] == "recall-ui-nginx"
+
+
+def test_smoke_job_can_run_against_the_cluster_api():
+    job = resources_by_kind("Job")["recall-smoke"]
     container = job["spec"]["template"]["spec"]["containers"][0]
     assert container["image"] == "recall-cli:local"
     assert container["imagePullPolicy"] == "IfNotPresent"
