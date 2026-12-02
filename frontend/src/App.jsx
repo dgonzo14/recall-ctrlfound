@@ -4,15 +4,17 @@ import SearchPanel from './SearchPanel.jsx'
 import StatusBadge from './StatusBadge.jsx'
 import UploadPanel from './UploadPanel.jsx'
 
+const STARTING_PHASES = ['starting', 'waiting_for_qdrant', 'loading_model']
+
 function App() {
   const [health, setHealth] = useState(null)
   const [library, setLibrary] = useState(null)
-  // A counter we bump whenever the list might have changed.
   const [libraryVersion, setLibraryVersion] = useState(0)
+  const [documentId, setDocumentId] = useState('')
 
   const ready = Boolean(health?.ready)
+  const ingestionReady = Boolean(health?.ingestion_ready)
 
-  // Health check every 5 seconds (same as before).
   useEffect(() => {
     function checkHealth() {
       fetch('/api/health')
@@ -28,35 +30,65 @@ function App() {
     return () => clearInterval(timer)
   }, [])
 
-  // Load the document list when Recall becomes ready, and again after each upload.
   useEffect(() => {
     if (!ready) return
     fetch('/api/documents')
       .then((response) => (response.ok ? response.json() : Promise.reject()))
       .then((data) => setLibrary(data))
-      .catch(() => {}) // if it fails, keep showing the last list we had
+      .catch(() => {})
   }, [ready, libraryVersion])
 
   const documents = library?.documents ?? []
+  const showNotice = Boolean(health && (!ready || !ingestionReady))
+  const noticeTone = health && STARTING_PHASES.includes(health.phase) ? 'is-starting' : 'is-down'
 
   return (
-    <main>
-      <header>
-        <div>
-          <h1>Recall</h1>
-          <p className="tagline">Search your course notes by meaning.</p>
+    <main className="desk">
+      <header className="masthead">
+        <div className="brand">
+          <svg className="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
+            <rect width="28" height="28" rx="6" fill="currentColor" />
+            <path d="M8 6h12v16l-6-3.8L8 22V6z" className="brand-mark-page" />
+            <rect x="10" y="9" width="8" height="2.6" rx="1" className="brand-mark-tab" />
+          </svg>
+          <div>
+            <h1>Recall</h1>
+            <p className="tagline">Search your course notes by meaning.</p>
+          </div>
         </div>
         <StatusBadge health={health} />
       </header>
 
-      {health && !health.ready && <p className="status-detail">{health.detail}</p>}
+      {showNotice && (
+        <div className={`notice ${noticeTone}`} role="status">
+          <p className="notice-main">{health.detail}</p>
+          {health.phase === 'unreachable' && (
+            <p className="notice-sub">Start the Recall API and this page will connect automatically.</p>
+          )}
+        </div>
+      )}
 
-      <UploadPanel
-        ready={Boolean(health?.ingestion_ready)}
-        onUploaded={() => setLibraryVersion((version) => version + 1)}
-      />
-      <SearchPanel ready={ready} documents={documents} />
-      <DocumentsPanel library={library} />
+      <div className="workspace">
+        <SearchPanel
+          ready={ready}
+          documents={documents}
+          documentId={documentId}
+          onDocumentChange={setDocumentId}
+        />
+
+        <aside className="shelf" aria-label="Course notes library">
+          <UploadPanel
+            ready={ingestionReady}
+            onUploaded={() => setLibraryVersion((version) => version + 1)}
+          />
+          <DocumentsPanel
+            library={library}
+            ready={ready}
+            selectedDocumentId={documentId}
+            onSelectDocument={(id) => setDocumentId((current) => (current === id ? '' : id))}
+          />
+        </aside>
+      </div>
     </main>
   )
 }
