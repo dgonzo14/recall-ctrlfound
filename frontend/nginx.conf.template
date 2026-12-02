@@ -20,6 +20,12 @@ server {
         proxy_send_timeout 600s;
     }
 
+    # pdf.js loads its worker as a .mjs module. nginx's default MIME types
+    # don't know .mjs, and browsers refuse to run a module sent as octet-stream.
+    location ~* ^/assets/.+\.mjs$ {
+        types { text/javascript mjs; }
+    }
+
     location / {
         try_files $uri /index.html;
     }
