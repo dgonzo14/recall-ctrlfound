@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import DocumentsPanel from './DocumentsPanel.jsx'
+import PdfViewer from './PdfViewer.jsx'
 import SearchPanel from './SearchPanel.jsx'
 import StatusBadge from './StatusBadge.jsx'
 import UploadPanel from './UploadPanel.jsx'
@@ -11,9 +12,11 @@ function App() {
   const [library, setLibrary] = useState(null)
   const [libraryVersion, setLibraryVersion] = useState(0)
   const [documentId, setDocumentId] = useState('')
+  const [viewerTarget, setViewerTarget] = useState(null)
 
   const ready = Boolean(health?.ready)
   const ingestionReady = Boolean(health?.ingestion_ready)
+  const closeViewer = useCallback(() => setViewerTarget(null), [])
 
   useEffect(() => {
     function checkHealth() {
@@ -74,6 +77,8 @@ function App() {
           documents={documents}
           documentId={documentId}
           onDocumentChange={setDocumentId}
+          activePassageId={viewerTarget?.passage_id ?? null}
+          onOpenResult={setViewerTarget}
         />
 
         <aside className="shelf" aria-label="Course notes library">
@@ -89,6 +94,8 @@ function App() {
           />
         </aside>
       </div>
+
+      {viewerTarget && <PdfViewer target={viewerTarget} onClose={closeViewer} />}
     </main>
   )
 }

@@ -1,29 +1,109 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from './api.js'
+import { splitHighlightedSegments } from './highlight.js'
 
-function SearchPanel({ ready, documents, documentId, onDocumentChange }) {
+const RECENT_KEY = 'recall.recentSearches'
+const MAX_RECENT = 5
+
+const EXAMPLE_QUESTIONS = [
+  'How can an application keep working when a machine fails?',
+  'How can I find neighborhoods within a ten-minute drive of a hospital?',
+  'Why should ZIP codes be stored as text instead of numbers?',
+  'Why was County Fairgrounds recommended as the primary emergency shelter?',
+]
+
+function loadRecentSearches() {
+  try {
+    const raw = window.localStorage.getItem(RECENT_KEY)
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item) => typeof item === 'string' && item.trim()).slice(0, MAX_RECENT)
+  } catch {
+    return []
+  }
+}
+
+function saveRecentSearches(items) {
+  try {
+    window.localStorage.setItem(RECENT_KEY, JSON.stringify(items.slice(0, MAX_RECENT)))
+  } catch {
+    // Ignore storage errors (private mode, quota, disabled storage).
+  }
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fall through to legacy copy path.
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function SearchPanel({
+  ready,
+  documents,
+  documentId,
+  onDocumentChange,
+  activePassageId,
+  onOpenResult,
+}) {
   const [question, setQuestion] = useState('')
   const [topK, setTopK] = useState(3)
   const [rerank, setRerank] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [response, setResponse] = useState(null)
+  const [searchedQuery, setSearchedQuery] = useState('')
   const [wasReranked, setWasReranked] = useState(false)
+  const [recentSearches, setRecentSearches] = useState(loadRecentSearches)
+  const [copiedId, setCopiedId] = useState(null)
+  const copyTimerRef = useRef(null)
 
   const readyDocs = documents.filter((doc) => doc.status === 'ready')
 
-  async function handleSubmit(event) {
-    event.preventDefault()
-    if (!ready || !question.trim()) return
+  useEffect(() => () => clearTimeout(copyTimerRef.current), [])
+
+  function recordRecent(queryText) {
+    setRecentSearches((prev) => {
+      const next = [
+        queryText,
+        ...prev.filter((item) => item.toLowerCase() !== queryText.toLowerCase()),
+      ].slice(0, MAX_RECENT)
+      saveRecentSearches(next)
+      return next
+    })
+  }
+
+  async function runSearch(queryText) {
+    const trimmed = queryText.trim()
+    if (!ready || loading || !trimmed) return
     setLoading(true)
     setError('')
+    recordRecent(trimmed)
 
     try {
       const res = await fetch('/api/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          question,
+          question: trimmed,
           top_k: topK,
           document_id: documentId || null,
           rerank: Boolean(rerank),
@@ -34,6 +114,7 @@ function SearchPanel({ ready, documents, documentId, onDocumentChange }) {
         throw new Error(errorMessage(data, 'Search failed. Check that Recall is running, then try again.'))
       }
       setResponse(data)
+      setSearchedQuery(data.question || trimmed)
       setWasReranked(Boolean(rerank))
     } catch (err) {
       setResponse(null)
@@ -41,6 +122,31 @@ function SearchPanel({ ready, documents, documentId, onDocumentChange }) {
     } finally {
       setLoading(false)
     }
+  }
+
+  function handleSubmit(event) {
+    event.preventDefault()
+    runSearch(question)
+  }
+
+  function handleQuickQuestion(text) {
+    setQuestion(text)
+    if (ready && !loading) runSearch(text)
+  }
+
+  async function handleCopyCitation(event, result) {
+    event.stopPropagation()
+    const citation = `${result.filename}, p. ${result.page_number}`
+    const ok = await copyText(citation)
+    if (!ok) return
+    clearTimeout(copyTimerRef.current)
+    setCopiedId(result.passage_id)
+    copyTimerRef.current = setTimeout(() => setCopiedId(null), 1600)
+  }
+
+  function handleExcerptClick(result) {
+    if (window.getSelection?.()?.toString()) return
+    onOpenResult(result)
   }
 
   const scoreTitle = wasReranked
@@ -65,6 +171,26 @@ function SearchPanel({ ready, documents, documentId, onDocumentChange }) {
             {loading ? 'Searching…' : 'Search'}
           </button>
         </div>
+
+        {recentSearches.length > 0 && (
+          <div className="recent-bar" aria-label="Recent searches">
+            <span className="recent-label">Recent</span>
+            <div className="recent-list">
+              {recentSearches.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  className="recent-chip"
+                  title={item}
+                  disabled={loading}
+                  onClick={() => handleQuickQuestion(item)}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="options">
           <label className="option-field">
@@ -99,7 +225,7 @@ function SearchPanel({ ready, documents, documentId, onDocumentChange }) {
 
         <p className="composer-hint" role={loading ? 'status' : undefined}>
           {loading && rerank
-            ? 'Searching and reranking with MiniLM-L2… the first reranked search may take a moment.'
+            ? 'Searching and reranking with MiniLM-L2… the first run may take a moment.'
             : 'Reranking reorders results by relevance; first run may take a moment.'}
         </p>
       </form>
@@ -107,13 +233,31 @@ function SearchPanel({ ready, documents, documentId, onDocumentChange }) {
       {error && <p className="feedback is-error" role="alert">{error}</p>}
 
       {!response && !error && (
-        <p className="desk-prompt">
-          {!ready
-            ? 'Search turns on when Recall is ready.'
-            : readyDocs.length === 0
-              ? 'Upload a text-based PDF to start searching your notes.'
-              : 'Ask in your own words. Recall returns original passages and page numbers from your PDFs.'}
-        </p>
+        <div className="examples-area">
+          <div className="examples-head">
+            <h2 className="examples-title">Try an example</h2>
+            <span className="examples-hint">
+              {!ready
+                ? 'Search turns on when Recall is ready.'
+                : readyDocs.length === 0
+                  ? 'Upload a PDF to search.'
+                  : 'Click to search your notes.'}
+            </span>
+          </div>
+          <div className="examples-grid">
+            {EXAMPLE_QUESTIONS.map((sample) => (
+              <button
+                key={sample}
+                type="button"
+                className="example-btn"
+                disabled={!ready || loading}
+                onClick={() => handleQuickQuestion(sample)}
+              >
+                {sample}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {response && (response.results.length === 0 ? (
@@ -124,32 +268,73 @@ function SearchPanel({ ready, documents, documentId, onDocumentChange }) {
             <p className="results-count">
               {response.results.length} {response.results.length === 1 ? 'passage' : 'passages'}
             </p>
-            {wasReranked && (
-              <p className="results-note">
-                Reordered with reranking; scores still show initial cosine similarity.
-              </p>
-            )}
+            <p className="results-note">
+              {wasReranked
+                ? 'Reordered with reranking; scores show initial cosine similarity.'
+                : 'Click a passage to open it in the PDF.'}
+            </p>
           </div>
 
           <ol className="results">
-            {response.results.map((result, index) => (
-              <li key={result.passage_id} className={index === 0 ? 'excerpt is-top' : 'excerpt'}>
-                <div className="folio">
-                  <span className="folio-page">
-                    <span className="folio-label">Page</span>
-                    <span className="folio-num">{result.page_number}</span>
-                  </span>
-                  <span className="folio-rank">{index === 0 ? 'Top match' : `#${index + 1}`}</span>
-                </div>
-                <div className="excerpt-body">
-                  <div className="excerpt-head">
-                    <strong className="excerpt-file">{result.filename}</strong>
-                    <span className="score" title={scoreTitle}>Cosine {result.score.toFixed(2)}</span>
+            {response.results.map((result, index) => {
+              const isActive = activePassageId === result.passage_id
+              const isCopied = copiedId === result.passage_id
+              const segments = splitHighlightedSegments(result.text, searchedQuery)
+
+              return (
+                <li
+                  key={result.passage_id}
+                  className={`excerpt${index === 0 ? ' is-top' : ''}${isActive ? ' is-active' : ''}`}
+                  onClick={() => handleExcerptClick(result)}
+                >
+                  <div className="folio">
+                    <span className="folio-page">
+                      <span className="folio-label">Page</span>
+                      <span className="folio-num">{result.page_number}</span>
+                    </span>
+                    <span className="folio-rank">{index === 0 ? 'Top match' : `#${index + 1}`}</span>
                   </div>
-                  <p className="excerpt-text">{result.text}</p>
-                </div>
-              </li>
-            ))}
+                  <div className="excerpt-body">
+                    <div className="excerpt-head">
+                      <strong className="excerpt-file">{result.filename}</strong>
+                      <div className="excerpt-actions">
+                        <span className="score" title={scoreTitle}>
+                          Cosine {result.score.toFixed(2)}
+                        </span>
+                        <button
+                          type="button"
+                          className={`excerpt-btn${isCopied ? ' is-copied' : ''}`}
+                          onClick={(event) => handleCopyCitation(event, result)}
+                        >
+                          {isCopied ? 'Copied' : 'Copy citation'}
+                        </button>
+                        <button
+                          type="button"
+                          className="excerpt-btn open-btn"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onOpenResult(result)
+                          }}
+                        >
+                          Open PDF
+                        </button>
+                      </div>
+                    </div>
+                    <p className="excerpt-text">
+                      {segments.map((segment, segIndex) =>
+                        segment.match ? (
+                          <mark key={segIndex} className="term-mark">
+                            {segment.text}
+                          </mark>
+                        ) : (
+                          segment.text
+                        ),
+                      )}
+                    </p>
+                  </div>
+                </li>
+              )
+            })}
           </ol>
         </div>
       ))}
