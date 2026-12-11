@@ -6,6 +6,8 @@ Suppose you remember learning how to find neighborhoods within a ten-minute driv
 
 Recall was built for **CSE 4207: Cloud Computing at Washington University in St. Louis** by Melita Ocampo, Diego Gonzalez, Georges Gewargis, and Yusong Ming.
 
+![Recall opens a search result in the original PDF and highlights the matching passage](docs/images/recall-search-highlight.png)
+
 ## Try it locally
 
 You’ll need Git and Docker with Compose v2.20 or later. On Windows, start Docker Desktop in Linux container mode. The first build downloads dependencies and the embedding model, so allow several minutes and a few GB of disk space. No GPU, paid API key, or AWS account is required.
