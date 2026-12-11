@@ -34,3 +34,10 @@ my-notes
 
 **/node_modules
 frontend/dist
+# Exclude local infrastructure config from every image’s build context.
+**/.kube
+**/kubeconfig
+**/kubeconfig.*
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars

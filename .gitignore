@@ -35,3 +35,15 @@ data/
 tmp/
 output/
 *.log
+
+# Generated frontend files and local infrastructure config.
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+.kube/
+kubeconfig
+kubeconfig.*
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

@@ -1,137 +1,51 @@
-# Recall architecture and remaining milestones
+# Recall architecture
 
-## Current architecture
+Recall answers a question with original PDF passages. The React UI and Python CLI share a FastAPI service. The browser reaches it through nginx and can open the source PDF. The CLI sends HTTP requests and never loads a model or connects to Qdrant directly.
 
-The React UI and Python CLI use the same FastAPI endpoints. Both return original
-passages with a filename, PDF page number, and cosine similarity. The browser
-also opens the PDF at the source page. Minikube runs the complete Kafka workflow;
-Compose runs the same workflow with its Kafka overlay. Plain Compose and the
-documented EC2 installation index directly inside the API.
+## Two paths through the system
 
 ```mermaid
 flowchart LR
-    Browser[React UI] --> API
-    Person[Teammate in terminal] --> CLI[Python CLI]
-    CLI --> HTTP[Reusable API client]
-    HTTP --> API[FastAPI]
-    API --> PDF[Extract text page by page]
-    PDF --> Chunks[Overlapping token-bounded passages]
-    Chunks --> Model[Local MiniLM embeddings]
-    Model --> Q[(Qdrant)]
-    API --> Files[(PDFs and document catalogs)]
-    API --> Cache[(Persistent model cache)]
-    API --> Query[Embed question]
-    Query --> Q
-    Q --> Results[Original passages and source references]
-    Results --> HTTP
+    R["React / nginx"] --> A["FastAPI"]
+    C["Python CLI"] --> A
+    A -->|"save upload"| F[("PDFs and catalog")]
+    A -->|"enqueue job in Kafka mode"| K[("Kafka")]
+    K -->|"consume job"| W["Indexing worker"]
+    F -->|"read saved PDF"| W
+    W -->|"publish passage vectors"| Q[("Qdrant")]
+    W -->|"write indexing status"| F
+    A -->|"search existing passages"| Q
+    A -.->|"direct indexing in plain Compose"| Q
 ```
 
-| Component | Responsibility | Location |
-| --- | --- | --- |
-| CLI | Parse arguments, report processing/results, choose file or library scope | `recall/cli.py` |
-| HTTP client | Upload PDFs, wait for readiness, query search, format transport errors | `recall/api_client.py` |
-| API | Validate requests; expose health, documents, and search endpoints | `backend/app/main.py`, `schemas.py` |
-| PDF processor | Extract page text, preserve references, reject unreadable PDFs | `backend/app/pdf_processing.py` |
-| Embedder | Load pinned MiniLM; generate normalized 384-dimensional vectors | `backend/app/embeddings.py` |
-| Vector store | Idempotent upserts, publication filtering, document-scoped cosine search | `backend/app/vector_store.py` |
-| Ingestion service | Coordinate durable files, indexing, duplicates, and catalogs | `backend/app/service.py` |
-| Kafka worker | Read saved-PDF jobs, index them, and commit offsets | `backend/app/worker.py` |
-| Compose | Run API/Qdrant plus Kafka and its worker when enabled | `compose.yaml`, `compose.kafka.yaml` |
+**An upload:** Recall saves the PDF and records its progress. In Kafka mode, the API returns HTTP 202 after Kafka acknowledges the job; the broker carries a reference to the saved file, not the PDF bytes. A worker reads that file, extracts text by page, and embeds the chunks. Plain Compose does the indexing in the API instead. Each chunk stays on one page, normally with 220 source tokens and 40 tokens of overlap, subject to the model’s token limit.
 
-### Direct indexing and search flow
+**A search:** The API embeds the question with the same CPU-based MiniLM model used for passages. Qdrant compares the normalized 384-dimensional vectors by cosine similarity. Searches can cover the full library or a selected document. If enabled, MiniLM-L2 reranks the initial shortlist (five candidates or the requested count if higher); scores shown still represent cosine similarity. The browser can open the original PDF from the result.
 
-1. `search QUESTION --file PDF` validates arguments and checks API readiness.
-2. The client streams the PDF to `POST /documents`; the API extracts each page.
-3. Passages stay on one page, normally using 220 source tokens with 40-token overlap.
-   Actual tokenized substrings, including special tokens, are checked against the
-   model's supported length. Blank/image-only PDFs return an OCR explanation.
-4. The API generates embeddings, stores the PDF, and upserts Qdrant points.
-   SHA-256 document hashes and UUIDv5 passage IDs make retries idempotent.
-5. New points remain unpublished until indexing and the durable manifest complete.
-   Only then does the client report Ready. A duplicate returns Already indexed.
-6. The client sends the question and document ID to `POST /search`.
-   Qdrant filters to that document and returns the nearest source passages.
-7. Searching without `--file` or `--document-id` searches the whole ready library.
+## Restart and retry behavior
 
-`GET /health` returns HTTP 200 only when the model is loaded and Qdrant responds.
-Otherwise HTTP 503 distinguishes API liveness from search readiness. There is no
-LLM-generated answer; cosine similarity is a ranking measure, not confidence.
+- The PDF’s SHA-256 digest identifies it even if renamed. Deterministic passage IDs allow a replay to upsert the same records.
+- Unfinished passages are filtered out. The worker commits a Kafka offset after successful indexing or after recording a permanent failure; a transient outage can leave the offset uncommitted for a retry.
+- In Minikube, the API and worker share claims for PDFs, the document catalog, and the model cache. Kafka and Qdrant each use their own claim. Keeping state out of the API container lets it be replaced without discarding indexed notes.
+- API search readiness and Kafka ingestion readiness are separate. A ready API can still search previously indexed notes even if new Kafka uploads cannot be accepted.
 
-### Current API contract
+## Finding the code
 
-| Endpoint | Request | Response |
-| --- | --- | --- |
-| `GET /health` | None | Search readiness, startup detail, and Kafka connectivity in Kafka mode |
-| `POST /documents` | Multipart field `file` | Completed document or `202` with the queued document ID |
-| `GET /documents` | None | Documents, readiness, searchable passage count |
-| `GET /documents/{document_id}` | SHA-256 document ID | `unconfirmed`, `pending`, `ready` with document details, or `failed` with the indexing error |
-| `GET /documents/{document_id}/file` | SHA-256 document ID | Original PDF for a ready document |
-| `POST /search` | `question`, optional `top_k` (1–10, default 3), `document_id`, and `rerank` | Original text, filename, page, score, document/passage IDs |
+| Area | Files |
+| --- | --- |
+| Browser and reverse proxy | [frontend](frontend), [nginx template](frontend/nginx.conf.template) |
+| CLI and HTTP client | [recall](recall) |
+| API, upload coordination, PDF extraction, worker, and vector storage | [backend/app](backend/app) |
+| Runtime definitions | [Compose](compose.yaml), [Kafka overlay](compose.kafka.yaml), [Kubernetes](k8s) |
 
-The CLI has only an HTTP dependency; it never imports backend internals, loads the
-model, or reaches Qdrant directly. The indexing service serializes ingestion.
-Original PDFs, per-collection catalogs, vectors, and the model cache persist in volumes.
-In Kafka mode, a background probe updates broker connectivity about every five
-seconds. On `/health`, `ready` describes search readiness, while `ingestion_ready`
-also checks whether the configured broker is reachable.
+## API
 
-### Kafka upload flow
+For live request and response schemas, visit <http://localhost:8000/docs> with the default Compose stack running. The Minikube browser reaches the same API under `/api`.
 
-```mermaid
-flowchart LR
-    API[FastAPI] --> Volume[(Shared PDF volume)]
-    API --> Broker[Kafka topic recall-index-jobs]
-    Broker --> Worker[Indexing worker]
-    Volume --> Worker
-    Worker --> Q[(Qdrant)]
-    Worker --> Status[(Document catalog and errors)]
-    Status --> API
-```
-
-FastAPI saves the PDF before publishing its ID, filename, and target collection to
-Kafka. It records which attempt Kafka acknowledged before returning
-`202 Accepted`. This keeps a previous attempt's failure from shadowing a new
-upload. A publish error records `unconfirmed` in the active collection when
-there is no acknowledged job. The CLI checks document status until the passages
-are ready, then searches them.
-
-The worker retries Qdrant connection errors and server errors after waits of 5,
-10, and 20 seconds. A continued outage or unexpected error exits with the offset
-uncommitted, so the restarted worker can retry the same PDF. The worker advances
-the offset after the passages are searchable or it has saved a permanent PDF
-failure. Stable IDs make replay safe. Completed documents clear their queue
-receipt and failure files. A newly acknowledged attempt removes the prior
-attempt's failure file.
-
-On SIGTERM, the worker stops taking new jobs and has up to 60 seconds to finish
-its current job and close the consumer. The API and worker share the uploads
-volume, model cache, and Qdrant collection. The broker keeps its log and offsets
-on persistent storage.
-
-### Kubernetes deployment
-
-The Minikube bundle runs React/nginx, FastAPI, the indexing worker, Kafka, and
-Qdrant. nginx proxies browser requests through the API Service. A port-forward
-to the UI stays attached when Kubernetes replaces only the API pod. The API and
-worker share the uploads and model claims; Kafka and Qdrant each have their
-own claim. The CLI smoke job can be run separately.
-
-This is a single-node demo with one replica per workload. The API and worker
-can share the ReadWriteOnce claims on that node. A multi-node setup would need
-shared storage across nodes and separate validation of replication and failover.
-
-## Planned architecture
-
-### Remaining milestones
-
-| Milestone | Remaining work | Acceptance demonstration |
-| --- | --- | --- |
-| Scaling | Choose partitions, add consumers, collect timings/resource use | Report repeatable ingestion throughput and search latency; explain CPU/partition limits |
-| Shared deployment | Multi-node storage, access control, TLS and backups | Users can access private notes without public upload or search |
-
-## Boundaries for future changes
-
-- Keep model and Qdrant access in backend/worker code with one shared indexing path.
-- Preserve original text, filenames, page references, deterministic IDs, and volumes.
-- Keep the CLI and web interface on the same API.
-- Verify each new milestone before marking planned behavior as implemented.
+| Route | Purpose |
+| --- | --- |
+| `GET /health` | Search and ingestion readiness |
+| `POST /documents` | Upload a multipart PDF; receive a completed result or a queued ID |
+| `GET /documents` and `GET /documents/{document_id}` | List documents and read indexing status |
+| `GET /documents/{document_id}/file` | Retrieve the original file once indexed |
+| `POST /search` | Search by question, with optional `document_id`, `top_k` (1–10), and `rerank` |
