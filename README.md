@@ -1,5 +1,7 @@
 # Recall
 
+AWS URL: http://54.85.201.147
+
 **Find the page you’re looking for, even when you don’t remember the wording.**
 
 Suppose you remember learning how to find neighborhoods within a ten-minute drive of a hospital, but not the term *service area*. Ask Recall in your own words. It searches your uploaded PDFs for relevant passages, shows the source page, and lets you open the original PDF at the match.
